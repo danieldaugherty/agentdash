@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 
 PROJECT = str(Path(__file__).resolve().parents[4])
@@ -32,16 +33,30 @@ def payload():
     return value
 
 
+def unfinished_objectives(project):
+    script = Path(PROJECT) / "objectives.py"
+    result = subprocess.run(
+        [sys.executable, "-B", str(script), "--project", project, "list"],
+        capture_output=True, text=True,
+    )
+    if result.returncode:
+        raise ValueError(f"Could not read AgentDash project {project}. {result.stderr.strip()}")
+    return [item for item in json.loads(result.stdout) if item["state"] != "complete"]
+
+
 def review(report):
     text(report, "justification")
     outstanding = report.get("outstanding")
     if not isinstance(outstanding, list):
         raise ValueError("Provide outstanding as an array, empty when the task is complete.")
     actionable = []
+    reported = set()
     for item in outstanding:
         if not isinstance(item, dict):
             raise ValueError("Each outstanding item must be a JSON object.")
         work = text(item, "work")
+        if "objective_id" in item:
+            reported.add(text(item, "objective_id"))
         blocker = item.get("blocker")
         if blocker is None:
             actionable.append({"work": work, "next_step": text(item, "next_step")})
@@ -50,6 +65,14 @@ def review(report):
                 raise ValueError("Provide blocker as an object with reason and requires.")
             text(blocker, "reason")
             text(blocker, "requires")
+    if "roadmap_project" in report:
+        project = text(report, "roadmap_project")
+        for item in unfinished_objectives(project):
+            if item["id"] not in reported:
+                actionable.append({
+                    "objective_id": item["id"], "work": item["title"],
+                    "next_step": "Check this objective and advance it or report its concrete blocker.",
+                })
     if actionable:
         return {"decision": "continue", "actionable": actionable}
     return {"decision": "blocked" if outstanding else "complete"}

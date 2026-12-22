@@ -17,7 +17,7 @@ Leave the server running and open [AgentDash](http://127.0.0.1:8765/).
 
 ### Trust the Codex hooks
 
-After setup, restart Codex and open a fresh thread in the AgentDash checkout. If Codex prompts for project trust, approve it after reviewing the checkout. In the new thread, enter `/hooks`, review all five entries in [`.codex/hooks.json`](.codex/hooks.json), and mark each one as **Trusted**. [Codex hook trust](https://developers.openai.com/codex/hooks#review-and-trust-hooks)
+Open a new Codex thread in any folder. Enter `/hooks` and mark all five Persevere hooks as **Trusted**. The installer registers them in your user-wide Codex settings. [Codex hook trust](https://developers.openai.com/codex/hooks#review-and-trust-hooks)
 
 `$agentdash` tracks work through the objectives CLI. These hooks support automatic stop reviews for tasks that activate `$persevere`.
 
@@ -28,8 +28,6 @@ After setup, restart Codex and open a fresh thread in the AgentDash checkout. If
 | `SubagentStart` | Clears any unused review for the subagent when it starts. |
 | `SubagentStop` | Requires a fresh review before an active Persevere subagent can stop. |
 | `Interrupt` | Clears any unused review when the user interrupts the thread. |
-
-For automatic enforcement in another workspace, Codex needs to load and trust the hooks there as well.
 
 ## Use AgentDash
 
@@ -45,15 +43,17 @@ Select the project in the dashboard to see its objectives and queue order.
 
 Start a task in Codex with a prompt such as this.
 
-> $persevere Implement CSV export and verify it against a sample project.
+> $persevere Work on the objective roadmap.
 
 The skill asks the agent to review each proposed stop against the requested outcome. The review helper takes a stopping justification and a list of outstanding requirements. It returns **complete** when all requirements are accounted for, **blocked** when every remaining requirement needs outside help, or **continue** when the agent can still make progress. The agent is responsible for verifying its report against the actual work.
+
+For a roadmap, Persevere keeps up to six independent objectives in flight when parallel delegation is authorized and available. Each completion frees a slot for the next ready objective. The run continues through the requested queue, subject to dependencies and any lower limits. For an entire AgentDash project roadmap, the review can check the live queue before allowing a stop.
 
 The [Persevere skill](.agents/skills/persevere/SKILL.md) describes the JSON review format and what to do with each result.
 
 ## Installation details
 
-The installer links `agentdash` and `persevere` into `~/.agents/skills`. Rerunning it accepts links that already point to this checkout. If a skill name is taken by a different directory or link, the installer reports the conflict. Keep the checkout at its installed location while using the links. If your Codex session still lacks a newly installed skill, restart it. [Codex skill locations](https://developers.openai.com/codex/skills#where-codex-loads-local-skills)
+The installer links `agentdash` and `persevere` into `~/.agents/skills` and adds Persevere to your user-wide hook file, normally `~/.codex/hooks.json`. If you installed an earlier version, rerun `./install.sh` to register the hooks. Keep the AgentDash folder in place while using the links. If a skill name is taken by a different directory or link, the installer reports the conflict. [Codex skill locations](https://developers.openai.com/codex/skills#where-codex-loads-local-skills)
 
 To use another port, run `python3 server.py --port 8766` and open [port 8766](http://127.0.0.1:8766/). The server listens on loopback.
 
@@ -74,7 +74,7 @@ The **Overview** combines primary and subagent objectives for the selected proje
 
 ## Objectives CLI
 
-For direct CLI use, run `objectives.py` from the workspace you’re tracking. Use the script’s absolute path from another checkout so AgentDash derives the default project from the working directory.
+For direct CLI use, run `objectives.py` from the workspace you’re tracking. Use the full path to the script when working outside the AgentDash folder so the default project name comes from your working directory.
 
 ```sh
 python3 objectives.py project list
@@ -101,16 +101,16 @@ Each objective has a stable ID within its project. When delegating, give the sub
 
 The objective CLI and Persevere helper run independently of the dashboard server. An older AgentDash store migrates its boards on first access. Boards with a recorded workspace join that workspace’s project. Boards without workspace metadata become their own projects. Existing objective state and metrics carry over.
 
-To remove the user-wide installation, remove the two symlinks in `~/.agents/skills` after confirming they point at this checkout. The databases are stored separately.
+To remove the user-wide installation, delete the Persevere entries from your user hook file and remove the two symlinks in `~/.agents/skills` after confirming they point at the AgentDash folder. The databases are stored separately.
 
 ## Project files
 
 | Path | Purpose |
 | --- | --- |
-| [install.sh](install.sh) | Links the bundled skills into the current user’s Codex skill directory. |
+| [install.sh](install.sh) | Installs the bundled skills and registers the user-wide Persevere hooks. |
 | [objectives.py](objectives.py) | Project and objective CLI, SQLite storage, and migrations. |
 | [server.py](server.py) | Local HTTP server, dashboard read and edit endpoints, and Codex telemetry adapter. |
 | [web/](web/) | Dashboard HTML, CSS, and JavaScript. |
 | [AgentDash skill](.agents/skills/agentdash/SKILL.md) | Workflow for tracking roadmaps and delegating objectives. |
 | [Persevere skill](.agents/skills/persevere/SKILL.md) | Stop review instructions and helper. |
-| [Codex hooks](.codex/hooks.json) | Optional lifecycle enforcement for active Persevere tasks. |
+| [Hook installer](.agents/skills/persevere/scripts/install_hooks.py) | Registers the Codex lifecycle hooks used by Persevere. |

@@ -26,4 +26,12 @@ Include each unfinished requirement in `outstanding`. Use `work` and `next_step`
 
 Use your judgment to verify the report against the actual task. The helper checks the submitted structure. Respect a user's direction to pause or stop, and preserve permission and safety limits.
 
-The project ships optional Codex hooks that require a fresh review for activated tasks. The user can review and trust them with `/hooks` in a trusted project. The review helper also works when hooks are unavailable.
+## Keep a roadmap moving
+
+When asked to work on the objective roadmap, work through the whole requested roadmap. Use `$agentdash` to identify the project and read its current queue when it tracks the roadmap. If the user sets a concurrency limit, keep up to that many objectives in flight. Otherwise aim for up to six independent objectives in flight when parallel delegation is authorized and available. Honor dependency order and lower runtime limits.
+
+As each slot frees up, claim the highest-priority ready objective immediately. Keep the other slots running. If delegation is unavailable, work directly in priority order. Keep reading the current queue and refill slots until the requested roadmap is done or all remaining work is blocked.
+
+When reviewing a stop for an entire AgentDash project roadmap, include `"roadmap_project": "<project-id>"` in the review JSON. Add the objective's `objective_id` to each outstanding item from the project. The helper checks the live project list and returns **continue** if any unfinished objective was omitted. For a narrower assignment, review the requested objectives only.
+
+The AgentDash installer registers optional user-wide Codex hooks for activated tasks. Open a fresh Codex thread in any folder and use `/hooks` to review and trust the Persevere entries. The review helper also works when hooks are unavailable.
