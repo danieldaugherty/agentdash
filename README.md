@@ -2,20 +2,49 @@
 
 AgentDash is a local dashboard for work tracked by Codex agents. A project holds a shared roadmap of objectives, including work assigned to subagents. Agents manage the roadmap with `$agentdash` or the objectives CLI. The dashboard shows queue order, status, assigned models, work time, and available token counts. The bundled `$persevere` skill helps an agent keep working until its task is verified or requires outside help.
 
-## Install and run
+## Quickstart
 
-You’ll need Python 3.10 or newer and a browser. Git is used for repository-based project naming when available. Codex is required for skill invocation and Codex telemetry. Python package installation and a frontend build are unnecessary.
+You’ll need Git, Python 3.10 or newer, and a browser. The terminal steps work without Codex.
 
-From the AgentDash checkout:
+1. **Clone the project and enter the checkout.** If you already cloned it, open a terminal in the AgentDash folder and skip to step 2.
 
-```sh
-./install.sh
-python3 server.py
-```
+   ```sh
+   git clone https://github.com/danieldaugherty/agentdash.git
+   cd agentdash
+   ```
 
-The installer links `agentdash` and `persevere` into `~/.agents/skills` so Codex can discover them from other workspaces. Rerunning it accepts links that already point to this checkout. If a skill name is taken by a different directory or link, the installer reports the conflict for you to resolve. Keep the checkout at its installed location while using the links. If your Codex session still lacks a newly installed skill, restart it. [Codex skill locations](https://developers.openai.com/codex/skills#where-codex-loads-local-skills)
+2. **Install the Codex skills.** Run this from the checkout. Codex can then find `$agentdash` and `$persevere` in other workspaces.
 
-Open [AgentDash](http://127.0.0.1:8765/) and select a project. The dashboard reads live data and refreshes every five seconds. To use another port, run `python3 server.py --port 8766` and open [port 8766](http://127.0.0.1:8766/). The server listens on loopback.
+   ```sh
+   ./install.sh
+   ```
+
+3. **Start the dashboard.** Leave this terminal running and open [http://127.0.0.1:8765/](http://127.0.0.1:8765/). On a fresh install, the dashboard starts empty.
+
+   ```sh
+   python3 server.py
+   ```
+
+4. **Add your first objective.** Open a second terminal in the AgentDash folder and run:
+
+   ```sh
+   python3 objectives.py project create
+   python3 objectives.py add quickstart-check "Check that an objective appears in the dashboard"
+   ```
+
+5. **Find the objective.** Return to the browser and select the project named by the first command, usually `agentdash`. Within five seconds, **Check that an objective appears in the dashboard** should show up under **Queued**. Once you see it, mark it done in the second terminal:
+
+   ```sh
+   python3 objectives.py update quickstart-check --state complete
+   ```
+
+To add real work, open Codex in the workspace you want to track and follow [Track a roadmap](#track-a-roadmap). Press **Ctrl+C** in the server terminal when you’re done using the dashboard.
+
+### Installation details
+
+The installer links `agentdash` and `persevere` into `~/.agents/skills`. Rerunning it accepts links that already point to this checkout. If a skill name is taken by a different directory or link, the installer reports the conflict. Keep the checkout at its installed location while using the links. If your Codex session still lacks a newly installed skill, restart it. [Codex skill locations](https://developers.openai.com/codex/skills#where-codex-loads-local-skills)
+
+To use another port, run `python3 server.py --port 8766` and open [port 8766](http://127.0.0.1:8766/). The server listens on loopback.
 
 ## Track a roadmap
 
