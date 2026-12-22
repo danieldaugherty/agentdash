@@ -8,6 +8,7 @@ const icons = {
   refresh: '<path d="M20 11a8 8 0 1 0-2.34 6M20 4v7h-7"/>',
   list: '<rect x="5" y="4" width="14" height="16" rx="2"/><path d="M9 9h6m-6 4h6m-6 3h4"/>',
   queue: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+  sliders: '<path d="M5 3v5m0 4v9M12 3v10m0 4v4m7-18v2m0 4v12M2 8h6m1 9h6m1-12h6"/>',
   grip: '<path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01" stroke-width="3"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   check: '<circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/>',
@@ -46,6 +47,10 @@ let dragging = null;
 let editing = false;
 let editError = '';
 let modelDraft = null;
+let routingProject = null;
+let routingRevision = null;
+let routingDirty = false;
+let routingCatalog = '';
 
 const integer = new Intl.NumberFormat();
 const shortNumber = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
@@ -77,6 +82,15 @@ function statusBadge(item) {
   return `<span class="status status-${item.status}" title="${safe(item.state)}"><i></i>${statuses[item.status].name}</span>`;
 }
 
+function objectiveModelLabel(item, agent) {
+  if (item.model) return [item.model, 'Override'];
+  if (item.status === 'complete' && item.recordedModel) return [item.recordedModel, 'Previous entry'];
+  if (agent?.model && item.status !== 'queued') return [agent.model, 'Latest turn'];
+  if (item.subagentPlan?.model) return [item.subagentPlan.model, 'Default route'];
+  if (item.recordedModel) return [item.recordedModel, 'Previous entry'];
+  return [];
+}
+
 function renderMetrics() {
   const counts = { all: data.items.length, queued: 0, pending: 0, complete: 0 };
   data.items.forEach((item) => counts[item.status]++);
@@ -103,8 +117,8 @@ function renderObjectives() {
   $('objective-rows').innerHTML = matches.length ? matches.map((item) => {
     const assignees = getAssignees(item);
     const agent = assignees.find((entry) => entry.parentId && entry.status === 'Running') || assignees[0];
-    const rank = item.rank === 0 ? '<span class="rank-current" aria-label="Current" title="Currently in progress">Now</span>'
-      : item.rank == null ? '—' : String(item.rank).padStart(2, '0');
+    const rank = item.rank == null ? '—' : String(item.rank).padStart(2, '0');
+    const [model, modelSource] = objectiveModelLabel(item, agent);
     return `<tr ${item.status === 'queued' ? `data-queued="${safe(item.id)}"` : ''}>
       <td class="rank">${item.status === 'queued'
         ? `<span class="drag-handle" draggable="true" title="Drag to reorder">${icon('grip')}<span>${rank}</span></span>`
@@ -114,7 +128,10 @@ function renderObjectives() {
         ${item.kind ? `<span class="objective-kind">${safe(item.kind)}</span>` : ''}
       </td>
       <td>${statusBadge(item)}</td>
-      <td class="agent-col">${agent ? `<span class="assigned" title="${safe(agent.name)}">${avatar(agent)}<span class="assigned-name">${safe(agent.name)}</span></span>${item.model || agent.model ? `<span class="assigned-model" title="${item.model ? 'Assigned model' : 'Agent model'} · ${safe(item.model || agent.model)}">${safe(item.model || agent.model)}</span>` : ''}` : '<span class="muted">—</span>'}</td>
+      <td class="agent-col">
+        ${agent ? `<span class="assigned" title="${safe(agent.name)}">${avatar(agent)}<span class="assigned-name">${safe(agent.name)}</span></span>` : '<span class="muted">Unassigned</span>'}
+        ${model ? `<span class="assigned-model" title="${safe(modelSource)} · ${safe(model)}">${safe(model)}</span><span class="model-source">${safe(modelSource)}</span>` : ''}
+      </td>
       <td class="tokens-col token" title="${exactTokens(item.tokens)}">${tokenText(item.tokens)}</td>
       <td class="detail-col"><button class="row-detail" type="button" data-objective="${safe(item.id)}" aria-label="View details for ${safe(item.title)}">${icon('chevron-right')}</button></td>
     </tr>`;
@@ -180,28 +197,36 @@ function renderDetails(item) {
   const assignees = getAssignees(item);
   const queue = data.items.filter((entry) => entry.status === 'queued');
   const index = queue.indexOf(item);
-  const models = new Set([...data.agents.map((agent) => agent.model), ...data.items.map((entry) => entry.model)]);
   const focused = $('detail-content').contains(document.activeElement) ? document.activeElement : null;
-  const selection = focused?.id === 'objective-model' ? [focused.selectionStart, focused.selectionEnd] : null;
+  const selection = focused?.id === 'objective-model-custom' ? [focused.selectionStart, focused.selectionEnd] : null;
+  const plan = item.subagentPlan;
+  const model = modelDraft?.value ?? item.model;
   $('detail-content').innerHTML = `
     <div class="detail-body">
       ${statusBadge(item)}
       <h3>${safe(item.title)}</h3>
       ${item.kind ? `<p>${safe(item.kind)}</p>` : ''}
       <dl>
-        <div><dt>Execution order</dt><dd>${item.rank === 0 ? 'Now' : item.rank ?? '—'}</dd></div>
+        <div><dt>Execution order</dt><dd>${item.rank ?? '—'}</dd></div>
         <div><dt>Current state</dt><dd>${safe(item.state)}</dd></div>
         <div><dt>Work time</dt><dd>${timer(item)}</dd></div>
         <div><dt>Tokens used</dt><dd>${exactTokens(item.tokens)}</dd></div>
       </dl>
       <form class="model-form" id="model-form">
-        <label for="objective-model">Assigned model</label>
         <div class="model-input">
-          <input id="objective-model" value="${safe(modelDraft?.value ?? item.model)}" maxlength="120" list="models" placeholder="Any model">
-          <button class="detail-action" id="save-model" type="submit">Save model</button>
+          ${modelControl('objective-model', 'Assigned model', model, 'Use routing', modelDraft?.custom)}
+          <div class="model-choice">
+            <label for="objective-reasoning">Reasoning level</label>
+            <select id="objective-reasoning">${reasoningOptions(modelDraft?.reasoning ?? item.reasoning, 'Use routing', model || data.routing?.default.model)}</select>
+          </div>
         </div>
-        <datalist id="models">${[...models].filter(Boolean).sort().map((model) => `<option value="${safe(model)}"></option>`).join('')}</datalist>
+        <button class="detail-action model-save" id="save-model" type="submit">Save settings</button>
       </form>
+      ${item.recordedModel ? `<p class="subagent-plan">Previous model entry <strong>${safe(item.recordedModel)}</strong></p>` : ''}
+      ${plan && (plan.model || plan.reasoning || plan.hasRules) ? `<p class="subagent-plan">Subagent settings preview
+        <strong>${safe(plan.model || 'Agent default')}${plan.reasoning ? ` · ${safe(plan.reasoning)} reasoning` : ''}</strong>
+        ${plan.hasRules ? '<span class="subagent-guidance">The agent checks routing rules before delegating.</span>' : ''}
+      </p>` : ''}
       ${item.status === 'complete' ? '<div class="objective-actions"><button class="detail-action" id="reopen-objective" type="button">Reopen objective</button></div>' : ''}
       ${index >= 0 && queue.length > 1 ? `<div class="objective-actions">
         <button class="detail-action" id="move-earlier" type="button" data-move="-1" ${index === 0 ? 'disabled' : ''}>Move earlier</button>
@@ -240,6 +265,7 @@ function render() {
   }).join('');
   if ($('project').innerHTML !== markup) $('project').innerHTML = markup;
   if (data.projectId) $('project').value = data.projectId;
+  syncRouting();
   if (focusGroup && !focused.isConnected) {
     const replacement = [...focusGroup.querySelectorAll('button')].find((button) => (
       (button.dataset.filter || button.dataset.objective) === focusKey
@@ -264,6 +290,176 @@ function renderRefresh() {
   button.setAttribute('aria-busy', String(updating));
   button.classList.toggle('refreshing', updating);
   $('refresh-state').textContent = liveError ? 'Waiting to retry' : 'Auto-refresh on';
+}
+
+function modelControl(id, label, value, placeholder, custom = false) {
+  const models = data.routingOptions?.models ?? [];
+  const useCustom = custom || Boolean(value && !models.some((model) => model.id === value));
+  return `<div class="model-choice">
+    <label for="${id}">${safe(label)}</label>
+    <select id="${id}" data-model-picker>
+      <option value="">${safe(placeholder)}</option>
+      ${models.map((model) => `<option value="${safe(model.id)}"${!useCustom && model.id === value ? ' selected' : ''}>${safe(model.name)}</option>`).join('')}
+      <option data-custom-option value="custom"${useCustom ? ' selected' : ''}>Custom model…</option>
+    </select>
+    <input id="${id}-custom" aria-label="${safe(label)} custom name" maxlength="120"
+      placeholder="Enter a model ID" value="${useCustom ? safe(value) : ''}" ${useCustom ? 'required' : 'hidden'}>
+  </div>`;
+}
+
+function selectedModel(id) {
+  const picker = $(id);
+  const custom = picker.selectedOptions[0]?.hasAttribute('data-custom-option') ?? false;
+  return { value: custom ? $(`${id}-custom`).value : picker.value, custom };
+}
+
+function reasoningOptions(value, placeholder, model, inherited = '') {
+  const supported = data.routingOptions.models.find((entry) => entry.id === model)?.reasoning;
+  const levels = supported ?? data.routingOptions.reasoning;
+  const fallback = inherited && !levels.includes(inherited) ? 'Use model default' : placeholder;
+  return `<option value="">${fallback}</option>${levels.map((effort) => (
+    `<option value="${safe(effort)}" ${value === effort ? 'selected' : ''}>${safe(effort[0].toUpperCase() + effort.slice(1))}</option>`
+  )).join('')}`;
+}
+
+function drawRouting(settings) {
+  $('routing-default-model-field').innerHTML = modelControl(
+    'routing-default-model', 'Model', settings.default.model, 'Use agent default', settings.default.customModel,
+  );
+  $('routing-default-reasoning').innerHTML = reasoningOptions(settings.default.reasoning, 'Use agent default', settings.default.model);
+  $('routing-rules').innerHTML = settings.rules.map((rule, index) => `
+    <article class="routing-rule" data-rule="${index}">
+      <header class="routing-section-head">
+        <h3>Rule ${index + 1}</h3>
+        <div class="routing-rule-actions">
+          <button class="detail-action" type="button" data-routing-action="earlier" aria-label="Move rule ${index + 1} earlier" ${index === 0 ? 'disabled' : ''}>Move earlier</button>
+          <button class="detail-action" type="button" data-routing-action="later" aria-label="Move rule ${index + 1} later" ${index === settings.rules.length - 1 ? 'disabled' : ''}>Move later</button>
+          <button class="detail-action" type="button" data-routing-action="remove-rule" aria-label="Remove rule ${index + 1}">Remove rule</button>
+        </div>
+      </header>
+      <label class="routing-condition">Condition
+        <textarea data-role="condition" aria-label="Rule ${index + 1} condition" rows="2" maxlength="2000" required
+          placeholder="For example, the objective involves a cross-module refactor.">${safe(rule.condition)}</textarea>
+      </label>
+      <div class="routing-fields">
+        ${modelControl(`routing-rule-model-${index}`, `Rule ${index + 1} model`, rule.model, 'Use project default', rule.customModel)}
+        <label>Reasoning level<select data-role="reasoning" aria-label="Rule ${index + 1} reasoning level">${reasoningOptions(rule.reasoning, 'Use project default', rule.model || settings.default.model, $('routing-default-reasoning').value)}</select></label>
+      </div>
+    </article>`).join('');
+  $('routing-form').querySelector('[data-routing-action="add-rule"]').disabled = settings.rules.length >= 20;
+}
+
+function syncRouting(force = false) {
+  const settings = data.routing;
+  $('routing-form').hidden = !settings;
+  $('routing-empty').hidden = !!settings;
+  if (!settings) return;
+  const projectChanged = routingProject !== data.projectId;
+  const catalog = JSON.stringify(data.routingOptions.models);
+  if (projectChanged || force || (!routingDirty && (routingRevision !== settings.revision || catalog !== routingCatalog))) {
+    routingProject = data.projectId;
+    routingRevision = settings.revision;
+    routingCatalog = catalog;
+    routingDirty = false;
+    if (projectChanged) showRoutingFeedback('');
+    drawRouting(settings);
+  }
+}
+
+function routingDraft() {
+  const defaults = selectedModel('routing-default-model');
+  return {
+    revision: routingRevision,
+    default: {
+      model: defaults.value,
+      customModel: defaults.custom,
+      reasoning: $('routing-default-reasoning').value,
+    },
+    rules: [...$('routing-rules').querySelectorAll('[data-rule]')].map((element) => {
+      const model = selectedModel(`routing-rule-model-${element.dataset.rule}`);
+      return {
+        model: model.value,
+        customModel: model.custom,
+        reasoning: element.querySelector('[data-role="reasoning"]').value,
+        condition: element.querySelector('[data-role="condition"]').value,
+      };
+    }),
+  };
+}
+
+function updateReasoningMenus() {
+  const defaults = $('routing-default-reasoning');
+  const defaultModel = selectedModel('routing-default-model').value;
+  defaults.innerHTML = reasoningOptions(defaults.value, 'Use agent default', defaultModel);
+  $('routing-rules').querySelectorAll('[data-rule]').forEach((rule) => {
+    const select = rule.querySelector('[data-role="reasoning"]');
+    const model = selectedModel(`routing-rule-model-${rule.dataset.rule}`).value || defaultModel;
+    select.innerHTML = reasoningOptions(select.value, 'Use project default', model, defaults.value);
+  });
+}
+
+function showRoutingFeedback(message, error = false) {
+  $('routing-feedback').textContent = message;
+  $('routing-feedback').classList.toggle('is-error', error);
+}
+
+function editRoutingDraft(button) {
+  const action = button.dataset.routingAction;
+  if (action === 'reload') {
+    syncRouting(true);
+    showRoutingFeedback('');
+    refresh();
+    return;
+  }
+  const settings = routingDraft();
+  const index = Number(button.closest('[data-rule]')?.dataset.rule);
+  const rule = settings.rules[index];
+  if (action === 'add-rule') settings.rules.push({ model: '', reasoning: '', condition: '' });
+  if (action === 'remove-rule') settings.rules.splice(index, 1);
+  if (action === 'earlier' || action === 'later') {
+    const sibling = index + (action === 'earlier' ? -1 : 1);
+    settings.rules.splice(index, 1);
+    settings.rules.splice(sibling, 0, rule);
+  }
+  routingDirty = true;
+  showRoutingFeedback('');
+  drawRouting(settings);
+  if (action === 'add-rule') $('routing-rules').lastElementChild.querySelector('[data-role="condition"]').focus();
+}
+
+async function saveRouting(event) {
+  event.preventDefault();
+  if (!data.routing || editing) return;
+  const draft = routingDraft();
+  const fields = $('routing-form').querySelector('fieldset');
+  request++;
+  updating = false;
+  editing = true;
+  renderRefresh();
+  fields.disabled = true;
+  $('project').disabled = true;
+  showRoutingFeedback('Saving…');
+  try {
+    const response = await fetch('/api/routing', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...draft, project: data.projectId }),
+      signal: AbortSignal.timeout(10000),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message);
+    data.routing = result.routing;
+    syncRouting(true);
+    showRoutingFeedback('Settings saved.');
+  } catch (error) {
+    showRoutingFeedback(error.message, true);
+  } finally {
+    fields.disabled = false;
+    $('project').disabled = false;
+    editing = false;
+    liveSnapshot = '';
+    refresh();
+  }
 }
 
 async function refresh() {
@@ -311,7 +507,9 @@ async function updateObjective(action, id, fields = {}) {
   renderRefresh();
   $('project').disabled = true;
   $('details').setAttribute('aria-busy', 'true');
-  if ($('objective-model')) $('objective-model').readOnly = true;
+  if ($('objective-model')) $('objective-model').disabled = true;
+  if ($('objective-reasoning')) $('objective-reasoning').disabled = true;
+  if ($('objective-model-custom')) $('objective-model-custom').readOnly = true;
   showDetailNotice('');
   showNotice('');
   $('action-status').textContent = '';
@@ -324,12 +522,12 @@ async function updateObjective(action, id, fields = {}) {
     });
     const result = await response.json();
     if (!response.ok) {
-      if (action === 'model' && response.status === 409) modelDraft = null;
+      if (action === 'settings' && response.status === 409) modelDraft = null;
       throw new Error(result.message);
     }
-    if (action === 'model') modelDraft = null;
+    if (action === 'settings') modelDraft = null;
     $('action-status').textContent = {
-      model: 'Assigned model saved.', reorder: 'Queue order saved.', reopen: 'Objective returned to the queue.',
+      settings: 'Objective settings saved.', reorder: 'Queue order saved.', reopen: 'Objective returned to the queue.',
     }[action];
   } catch (error) {
     if (inDetails && $('details').open) showDetailNotice(error.message);
@@ -341,7 +539,9 @@ async function updateObjective(action, id, fields = {}) {
     editing = false;
     $('project').disabled = false;
     $('details').removeAttribute('aria-busy');
-    if ($('objective-model')) $('objective-model').readOnly = false;
+    if ($('objective-model')) $('objective-model').disabled = false;
+    if ($('objective-reasoning')) $('objective-reasoning').disabled = false;
+    if ($('objective-model-custom')) $('objective-model-custom').readOnly = false;
     liveSnapshot = '';
     refresh();
   }
@@ -365,18 +565,20 @@ function switchProject(id) {
 }
 
 function setView() {
-  const showAgents = location.hash === '#agents';
+  const requested = location.hash.slice(1);
+  const view = requested === 'agents' || requested === 'routing' ? requested : 'overview';
   document.querySelectorAll('[data-view]').forEach((link) => {
-    if ((link.dataset.view === 'agents') === showAgents) link.setAttribute('aria-current', 'page');
+    if (link.dataset.view === view) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
-  $('overview').hidden = showAgents;
-  $('agents').hidden = !showAgents;
-  $('crumb').textContent = showAgents ? 'Agents' : 'Overview';
-  $('page-title').textContent = showAgents ? 'Agents' : 'Agent dashboard';
-  $('page-description').textContent = showAgents
-    ? 'See what each agent is working on and which model it uses.'
-    : 'Monitor objectives, execution order, and agent activity.';
+  ['overview', 'agents', 'routing'].forEach((id) => { $(id).hidden = id !== view; });
+  $('crumb').textContent = { overview: 'Overview', agents: 'Agents', routing: 'Routing' }[view];
+  $('page-title').textContent = { overview: 'Agent dashboard', agents: 'Agents', routing: 'Subagent routing' }[view];
+  $('page-description').textContent = {
+    overview: 'Monitor objectives, execution order, and agent activity.',
+    agents: 'See what each agent is working on and which model it uses.',
+    routing: 'Set subagent defaults and write conditions for routing rules.',
+  }[view];
 }
 
 document.querySelectorAll('[data-icon]').forEach((element) => {
@@ -455,15 +657,32 @@ $('objective-rows').addEventListener('drop', (event) => {
 });
 
 $('detail-content').addEventListener('input', (event) => {
-  if (event.target.id !== 'objective-model') return;
+  const target = event.target.id;
+  if (!['objective-model', 'objective-model-custom', 'objective-reasoning'].includes(target)) return;
   const item = data.items.find((entry) => entry.id === selectedItem);
-  if (item) modelDraft = { previousModel: modelDraft ? modelDraft.previousModel : item.model, value: event.target.value };
+  if (!item) return;
+  const model = selectedModel('objective-model');
+  const reasoning = $('objective-reasoning');
+  if (target !== 'objective-reasoning') {
+    reasoning.innerHTML = reasoningOptions(reasoning.value, 'Use routing', model.value || data.routing?.default.model);
+  }
+  modelDraft = {
+    ...model,
+    reasoning: reasoning.value,
+    previousModel: modelDraft ? modelDraft.previousModel : item.model,
+    previousReasoning: modelDraft ? modelDraft.previousReasoning : item.reasoning,
+  };
 });
 $('detail-content').addEventListener('submit', (event) => {
   if (event.target.id !== 'model-form') return;
   event.preventDefault();
   if (!modelDraft) return;
-  updateObjective('model', selectedItem, { model: modelDraft.value, previousModel: modelDraft.previousModel });
+  updateObjective('settings', selectedItem, {
+    model: modelDraft.value,
+    previousModel: modelDraft.previousModel,
+    reasoning: modelDraft.reasoning,
+    previousReasoning: modelDraft.previousReasoning,
+  });
 });
 $('detail-content').addEventListener('click', (event) => {
   if (event.target.id === 'reopen-objective') updateObjective('reopen', selectedItem);
@@ -472,6 +691,28 @@ $('detail-content').addEventListener('click', (event) => {
   const queue = data.items.filter((item) => item.status === 'queued');
   const target = queue[queue.findIndex((item) => item.id === selectedItem) + direction];
   if (target) updateObjective('reorder', selectedItem, { target: target.id, position: direction < 0 ? 'before' : 'after' });
+});
+
+$('routing-form').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-routing-action]');
+  if (button) editRoutingDraft(button);
+});
+$('routing-form').addEventListener('input', (event) => {
+  routingDirty = true;
+  showRoutingFeedback('');
+  if (event.target.matches('.model-choice input')) updateReasoningMenus();
+});
+$('routing-form').addEventListener('submit', saveRouting);
+
+document.addEventListener('change', (event) => {
+  const picker = event.target;
+  if (!picker.matches('[data-model-picker]')) return;
+  const field = $(`${picker.id}-custom`);
+  const { custom } = selectedModel(picker.id);
+  field.hidden = !custom;
+  field.required = custom;
+  if ($('routing-form').contains(picker)) updateReasoningMenus();
+  if (custom) field.focus();
 });
 
 $('project').addEventListener('change', () => {

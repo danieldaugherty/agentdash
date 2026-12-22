@@ -20,6 +20,7 @@
         <p class="nav-label">Workspace</p>
         <a href="#overview" data-view="overview"><span data-icon="grid"></span>Overview</a>
         <a href="#agents" data-view="agents"><span data-icon="users"></span>Agents<span class="nav-count" id="nav-count"></span></a>
+        <a href="#routing" data-view="routing"><span data-icon="sliders"></span>Routing</a>
       </nav>
       <div class="sidebar-footer">
         <div class="workspace-icon" data-icon="terminal"></div>
@@ -69,7 +70,7 @@
                 <table>
                   <thead>
                     <tr>
-                      <th scope="col" class="order-col"><abbr title="Execution order. 01 is first in line.">#</abbr></th>
+                      <th scope="col" class="order-col"><abbr title="Priority order for queued and pending objectives">#</abbr></th>
                       <th scope="col">Objective</th>
                       <th scope="col">Status</th>
                       <th scope="col">Agent</th>
@@ -106,6 +107,36 @@
         <section class="panel agents-view" id="agents" aria-label="Agents" hidden>
           <header class="panel-head"><div><h2>Agent team</h2><p>Assignments, models, and latest turn activity</p></div></header>
           <div id="agent-directory"></div>
+        </section>
+
+        <section id="routing" aria-label="Agent settings" hidden>
+          <p class="panel empty" id="routing-empty" hidden>Select a project to configure agents.</p>
+          <form class="panel routing-form" id="routing-form" hidden>
+            <fieldset>
+              <section class="routing-section" aria-labelledby="routing-defaults-heading">
+                <header>
+                  <h2 id="routing-defaults-heading">Default subagent settings</h2>
+                  <p>Apply when no rule overrides them.</p>
+                </header>
+                <div class="routing-fields">
+                  <div id="routing-default-model-field"></div>
+                  <label>Reasoning level<select id="routing-default-reasoning"></select></label>
+                </div>
+              </section>
+              <section class="routing-section" aria-labelledby="routing-rules-heading">
+                <header class="routing-section-head">
+                  <div><h2 id="routing-rules-heading">Conditional rules</h2><p>The agent checks these in order and uses the first condition that applies.</p></div>
+                  <button class="detail-action" type="button" data-routing-action="add-rule">Add rule</button>
+                </header>
+                <div class="routing-rules" id="routing-rules"></div>
+              </section>
+              <footer class="routing-footer">
+                <button class="detail-action primary-action" type="submit">Save settings</button>
+                <button class="detail-action" type="button" data-routing-action="reload">Reload saved settings</button>
+                <span class="routing-feedback" id="routing-feedback" role="status"></span>
+              </footer>
+            </fieldset>
+          </form>
         </section>
       </main>
     </div>

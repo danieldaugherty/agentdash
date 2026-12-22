@@ -12,9 +12,10 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from objectives import (
-    codex_home, db_uri, get_objective, legacy_project, list_projects, open_store,
+    codex_home, db_uri, get_objective, legacy_project, list_projects, open_store, project_row,
     read_objectives, reopen_objective, reorder_queue, selected_project, workspace_root,
 )
+from routing import REASONING, codex_models, configuration, read_policy, resolve_policy, save_policy, verify_effort
 
 WEB = Path(__file__).resolve().parent / "web"
 CODEX_HOME = codex_home()
@@ -129,21 +130,21 @@ def codex_agents(owners):
     return agents
 
 
-def objective_items(rows):
-    stage = {"working": 0, "queued": 1, "waiting": 2, "complete": 3}
-    queue_rank = 0
-    for row in sorted(rows, key=lambda entry: stage[entry["state"]]):
+def objective_items(rows, policy, models):
+    ordered = sorted(rows, key=lambda entry: entry["state"] == "complete")
+    for rank, row in enumerate(ordered, 1):
         state = row["state"]
-        if state == "queued":
-            queue_rank += 1
         status, detail = OBJECTIVE_STATES[state]
         yield {
             "id": row["id"], "ownerId": row["owner_id"], "title": row["title"], "model": row["model"],
+            "recordedModel": row["recorded_model"],
+            "reasoning": row["reasoning"],
             "kind": row["note"] or "", "status": status, "state": detail,
-            "rank": 0 if state == "working" else queue_rank if state == "queued" else None,
+            "rank": rank if state != "complete" else None,
             "tokens": row["tokens"],
             "seconds": row["work_ms"] / 1000 if state in ("working", "complete", "waiting") or row["work_ms"] else None,
             "startedAt": row["started_at_ms"],
+            "subagentPlan": {"hasRules": bool(policy["rules"]), **resolve_policy(policy, row, models=models)},
         }
 
 
@@ -159,13 +160,12 @@ def attach_objectives(rows, items, agents, owners):
     named = set()
     for row in sorted(rows, key=lambda item: item["updated_at_ms"], reverse=True):
         owner = row["owner_id"]
-        agent = agents[owner]
-        if row["owner_name"] and owner not in named:
-            agent["name"] = row["owner_name"]
+        if owner in agents and row["owner_name"] and owner not in named:
+            agents[owner]["name"] = row["owner_name"]
             named.add(owner)
-    for item in items:
-        agent = agents[item["ownerId"]]
-        if agent["objectiveId"] is not None:
+    for item in sorted(items, key=lambda entry: entry["startedAt"] is None):
+        agent = agents.get(item["ownerId"])
+        if agent is None or agent["objectiveId"] is not None:
             continue
         agent["objectiveId"] = item["id"]
         if not agent["hasTurn"] and item["startedAt"]:
@@ -179,7 +179,11 @@ def attach_objectives(rows, items, agents, owners):
 
 
 def read_live(selected=None, legacy=None):
-    data = {"projects": [], "projectId": None, "items": [], "agents": []}
+    models = codex_models(CODEX_HOME)
+    data = {
+        "projects": [], "projectId": None, "items": [], "agents": [], "routing": None,
+        "routingOptions": {"reasoning": REASONING, "models": models},
+    }
     with open_store() as db:
         if db is None:
             return data
@@ -193,18 +197,19 @@ def read_live(selected=None, legacy=None):
         default = selected_project(db, WORKSPACE)
         project = selected if selected in available else default["id"] if default else projects[0]["id"]
         rows = read_objectives(db, project)
-        owners = dict.fromkeys(row["owner_id"] for row in rows)
+        policy = read_policy(db, project)
+        owners = dict.fromkeys(row["owner_id"] for row in rows if row["owner_id"])
         members = db.execute("SELECT agent_id FROM project_selections WHERE project_id=? ORDER BY agent_id", (project,))
         owners.update(dict.fromkeys(row["agent_id"] for row in members))
 
-    items = list(objective_items(rows))
+    items = list(objective_items(rows, policy, models))
     telemetry = {}
     try:
         telemetry = codex_agents(owners)
     except sqlite3.Error:
         pass
     return {
-        **data, "projectId": project, "items": items,
+        **data, "projectId": project, "items": items, "routing": policy,
         "agents": attach_objectives(rows, items, telemetry, owners),
     }
 
@@ -214,6 +219,7 @@ def edit_objective(command):
     if not all(isinstance(value, str) and value for value in (project, key)):
         raise ValueError("Choose a project and objective.")
     action = command.get("action")
+    models = codex_models(CODEX_HOME) if action == "settings" else ()
     with open_store() as db:
         if db is None:
             raise LookupError("Objective not found in this project.")
@@ -230,17 +236,39 @@ def edit_objective(command):
                 reorder_queue(db, project, key, target, position, now)
             elif action == "reopen":
                 reopen_objective(db, project, key, now)
-            elif action == "model":
-                model = command.get("model")
-                if not isinstance(model, str) or len(model) > 120 or any(ord(char) < 32 for char in model):
-                    raise ValueError("Enter a model name of up to 120 characters.")
-                if command.get("previousModel") != item["model"]:
-                    raise ValueError("The assigned model changed. Review the current model and try again.")
+            elif action in ("model", "settings"):
+                if command.get("previousModel") != item["model"] or (
+                    action == "settings" and command.get("previousReasoning") != item["reasoning"]
+                ):
+                    raise ValueError("These objective settings changed. Review the current values and try again.")
+                reasoning = item["reasoning"]
+                settings = configuration({
+                    "model": command.get("model"),
+                    "reasoning": command.get("reasoning") if action == "settings" else reasoning or "",
+                })
+                if action == "settings":
+                    verify_effort(settings, models, read_policy(db, project)["default"]["model"])
+                    reasoning = settings["reasoning"] or None
                 db.execute("""
-                    UPDATE objectives SET model=?, updated_at_ms=? WHERE project_id=? AND id=?
-                """, (model.strip() or None, now, project, key))
+                    UPDATE objectives SET model=?, reasoning=?, updated_at_ms=? WHERE project_id=? AND id=?
+                """, (settings["model"] or None, reasoning, now, project, key))
             else:
                 raise ValueError("Unknown objective action.")
+
+
+def edit_routing(command):
+    project = command.get("project")
+    if not isinstance(project, str) or not project:
+        raise ValueError("Choose a project.")
+    models = codex_models(CODEX_HOME)
+    with open_store() as db:
+        if db is None:
+            raise LookupError("Project not found.")
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if project_row(db, project) is None:
+                raise LookupError("Project not found.")
+            return save_policy(db, project, command, models)
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -286,25 +314,30 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
-        if urlsplit(self.path).path != "/api/objectives":
+        path = urlsplit(self.path).path
+        if path not in ("/api/objectives", "/api/routing"):
             self.send_error(404)
             return
         if not self.local_host() or self.headers.get("Origin") != f"http://{self.headers.get('Host')}":
-            self.send_json(403, {"message": "Open AgentDash locally to edit objectives."})
+            self.send_json(403, {"message": "Open AgentDash locally to edit the project."})
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if self.headers.get_content_type() != "application/json" or not 0 < length <= 4096:
+            limit = 262144 if path == "/api/routing" else 4096
+            if self.headers.get_content_type() != "application/json" or not 0 < length <= limit:
                 raise ValueError
             command = json.loads(self.rfile.read(length))
             if not isinstance(command, dict):
                 raise ValueError
         except (ValueError, UnicodeError):
-            self.send_json(400, {"message": "Invalid objective update."})
+            self.send_json(400, {"message": "Invalid project update."})
             return
         try:
-            edit_objective(command)
-            self.send_json(200, {"ok": True})
+            if path == "/api/routing":
+                self.send_json(200, {"routing": edit_routing(command)})
+            else:
+                edit_objective(command)
+                self.send_json(200, {"ok": True})
         except LookupError as error:
             self.send_json(404, {"message": str(error)})
         except ValueError as error:

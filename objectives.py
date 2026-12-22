@@ -10,6 +10,8 @@ import sqlite3
 import subprocess
 import time
 
+from routing import REASONING, SCHEMA as ROUTING_SCHEMA, codex_models, read_policy, resolve_policy, verify_effort
+
 STATES = ("queued", "working", "waiting", "complete")
 KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 OBJECTIVES = """
@@ -17,7 +19,7 @@ CREATE TABLE IF NOT EXISTS objectives (
     project_id TEXT NOT NULL REFERENCES projects(id),
     id TEXT NOT NULL,
     title TEXT NOT NULL,
-    owner_id TEXT NOT NULL,
+    owner_id TEXT,
     owner_name TEXT,
     model TEXT,
     state TEXT NOT NULL CHECK (state IN ('queued', 'working', 'waiting', 'complete')),
@@ -157,28 +159,59 @@ def migrate_boards(db):
         """, fields)
 
 
+def initialize_projects(db):
+    old = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='objectives'").fetchone()
+    if old:
+        db.execute("ALTER TABLE objectives RENAME TO session_objectives")
+    db.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, workspace TEXT UNIQUE)")
+    db.execute("""CREATE TABLE project_selections (
+        agent_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id)
+    )""")
+    db.execute("""CREATE TABLE legacy_boards (
+        board_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id)
+    )""")
+    db.execute(OBJECTIVES)
+    if old:
+        migrate_boards(db)
+        db.execute("DROP TABLE session_objectives")
+
+
+def migrate_queued_assignments(db, rebuild):
+    if rebuild:
+        db.execute("ALTER TABLE objectives RENAME TO owned_objectives")
+        db.execute(OBJECTIVES)
+        db.execute("INSERT INTO objectives SELECT * FROM owned_objectives")
+        db.execute("DROP TABLE owned_objectives")
+    # Preserve the old planning placeholders without treating them as live assignments.
+    db.execute("""
+        CREATE TABLE legacy_primary_assignments AS
+        SELECT project_id, id, owner_id, owner_name, model FROM objectives
+        WHERE state='queued' AND owner_name='Primary agent'
+          AND work_ms=0 AND started_at_ms IS NULL AND COALESCE(tokens, 0)=0
+    """)
+    db.execute("""
+        UPDATE objectives SET owner_id=NULL, owner_name=NULL, model=NULL
+        WHERE (project_id, id) IN (SELECT project_id, id FROM legacy_primary_assignments)
+    """)
+
+
 def initialize(db):
-    if db.execute("PRAGMA user_version").fetchone()[0]:
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 5:
         return
     with db:
         db.execute("BEGIN IMMEDIATE")
-        if db.execute("PRAGMA user_version").fetchone()[0]:
-            return
-        old = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='objectives'").fetchone()
-        if old:
-            db.execute("ALTER TABLE objectives RENAME TO session_objectives")
-        db.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, workspace TEXT UNIQUE)")
-        db.execute("""CREATE TABLE project_selections (
-            agent_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id)
-        )""")
-        db.execute("""CREATE TABLE legacy_boards (
-            board_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id)
-        )""")
-        db.execute(OBJECTIVES)
-        if old:
-            migrate_boards(db)
-            db.execute("DROP TABLE session_objectives")
-        db.execute("PRAGMA user_version=1")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            initialize_projects(db)
+        if version < 2:
+            db.execute(ROUTING_SCHEMA)
+        if version < 3:
+            migrate_queued_assignments(db, rebuild=version > 0)
+        if version < 4:
+            db.execute("ALTER TABLE objectives ADD COLUMN recorded_model TEXT")
+        if version < 5:
+            db.execute("ALTER TABLE objectives ADD COLUMN reasoning TEXT")
+            db.execute("PRAGMA user_version=5")
 
 
 @contextmanager
@@ -222,11 +255,14 @@ def add(db, args, project, owner, now):
         priority = db.execute(
             "SELECT COALESCE(MAX(priority), 0) + 1 FROM objectives WHERE project_id=?", (project,)
         ).fetchone()[0]
+    if args.reasoning:
+        verify_effort({"model": args.model, "reasoning": args.reasoning}, codex_models(codex_home()),
+                      read_policy(db, project)["default"]["model"])
     db.execute(
         """INSERT INTO objectives (
-            project_id, id, title, owner_id, owner_name, model, state, priority, note, created_at_ms, updated_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)""",
-        (project, args.id, title, owner, args.name, args.model, priority, args.note, now, now),
+            project_id, id, title, owner_id, owner_name, model, reasoning, state, priority, note, created_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)""",
+        (project, args.id, title, owner, args.name, args.model, args.reasoning or None, priority, args.note, now, now),
     )
     return get_objective(db, project, args.id)
 
@@ -236,23 +272,31 @@ def get_objective(db, project, key):
 
 
 def reorder_queue(db, project, key, target, position, now):
-    queue = [row["id"] for row in read_objectives(db, project) if row["state"] == "queued"]
+    active = [row for row in read_objectives(db, project) if row["state"] != "complete"]
+    queue = [row["id"] for row in active if row["state"] == "queued"]
     if key not in queue or target not in queue:
         raise ValueError("The queue changed. Refresh and try again.")
     if key == target:
         return
     queue.remove(key)
     queue.insert(queue.index(target) + (position == "after"), key)
+    queued = iter(queue)
+    priorities = [row["priority"] for row in active]
+    if len(set(priorities)) != len(priorities):
+        priorities = range(1, len(active) + 1)
     db.executemany("""
         UPDATE objectives SET priority=?, updated_at_ms=?
         WHERE project_id=? AND id=? AND priority!=?
-    """, ((rank, now, project, item, rank) for rank, item in enumerate(queue, 1)))
+    """, (
+        (priority, now, project, next(queued) if row["state"] == "queued" else row["id"], priority)
+        for priority, row in zip(priorities, active)
+    ))
 
 
 def reopen_objective(db, project, key, now):
     changed = db.execute("""
         UPDATE objectives SET state='queued', started_at_ms=NULL, updated_at_ms=?, priority=(
-            SELECT COALESCE(MAX(priority), 0) + 1 FROM objectives WHERE project_id=? AND state='queued'
+            SELECT COALESCE(MAX(priority), 0) + 1 FROM objectives WHERE project_id=? AND state!='complete'
         )
         WHERE project_id=? AND id=? AND state='complete'
     """, (now, project, project, key))
@@ -260,7 +304,7 @@ def reopen_objective(db, project, key, now):
         raise ValueError("This objective is no longer complete.")
 
 
-def update(db, args, project, now):
+def update(db, args, project, actor, now):
     previous = get_objective(db, project, args.id)
     if previous is None:
         raise ValueError(f"No objective {args.id} in project {project}.")
@@ -270,10 +314,17 @@ def update(db, args, project, now):
     }.items():
         if value is not None:
             fields[key] = value
+    if fields["state"] == "working" and not fields["owner_id"]:
+        fields["owner_id"] = actor
     if args.name is not None or fields["owner_id"] != previous["owner_id"]:
         fields["owner_name"] = args.name
     if args.model is not None:
         fields["model"] = args.model
+    if args.reasoning is not None:
+        if args.reasoning:
+            verify_effort({"model": fields["model"], "reasoning": args.reasoning}, codex_models(codex_home()),
+                          read_policy(db, project)["default"]["model"])
+        fields["reasoning"] = args.reasoning or None
     if previous["started_at_ms"] is not None and fields["state"] != "working":
         fields["work_ms"] += max(0, now - previous["started_at_ms"])
         fields["started_at_ms"] = None
@@ -283,7 +334,7 @@ def update(db, args, project, now):
     if fields != dict(previous):
         fields["updated_at_ms"] = now
         db.execute(
-            """UPDATE objectives SET owner_id=:owner_id, owner_name=:owner_name, model=:model,
+            """UPDATE objectives SET owner_id=:owner_id, owner_name=:owner_name, model=:model, reasoning=:reasoning,
                 state=:state, priority=:priority, note=:note, tokens=:tokens, work_ms=:work_ms,
                 started_at_ms=:started_at_ms, updated_at_ms=:updated_at_ms
                 WHERE project_id=:project_id AND id=:id""", fields,
@@ -309,7 +360,28 @@ def project_command(db, args, workspace):
     return dict(project)
 
 
+def resolve_subagent(args, workspace):
+    with open_store() as db:
+        project = selected_project(db, workspace, args.project) if db else None
+        item = get_objective(db, project["id"], args.id) if project else None
+        if item is None:
+            raise ValueError("Objective not found. Select its project with --project.")
+        policy = read_policy(db, project["id"])
+        settings = resolve_policy(policy, item, args.rule or 0, codex_models(codex_home()))
+        if args.rule is None and policy["rules"]:
+            settings["requires_rule_selection"] = True
+            settings["objective"] = {key: item[key] for key in ("id", "title", "note", "priority")}
+            settings["planned_subagent"] = args.agent_name
+            settings["rules"] = [
+                {"number": number, "condition": rule["condition"]}
+                for number, rule in enumerate(policy["rules"], 1)
+            ]
+        return settings
+
+
 def run(args, workspace):
+    if args.command == "resolve-subagent":
+        return resolve_subagent(args, workspace)
     managing = args.command == "project"
     readonly = args.command == "list" or (managing and args.action == "list")
     with open_store(write=not readonly) as db:
@@ -332,9 +404,11 @@ def run(args, workspace):
                     raise ValueError("Choose an existing project using 'project list' and 'project use'.")
                 project = ensure_default_project(db, workspace)
             now = int(time.time() * 1000)
+            actor = agent_id(workspace)
             if args.command == "add":
-                return dict(add(db, args, project["id"], args.owner or agent_id(workspace), now))
-            return dict(update(db, args, project["id"], now))
+                owner = args.owner or (actor if args.name else None)
+                return dict(add(db, args, project["id"], owner, now))
+            return dict(update(db, args, project["id"], actor, now))
 
 
 def number(value, minimum=0):
@@ -365,6 +439,10 @@ def main():
     use.add_argument("id")
     create = actions.add_parser("create", help="Create and select a project.")
     create.add_argument("name", nargs="?", help="Defaults to the Git project or working directory name.")
+    resolve = commands.add_parser("resolve-subagent", help="Read subagent rules or resolve settings for a chosen rule.")
+    resolve.add_argument("id", type=objective_key)
+    resolve.add_argument("--agent-name", help="Planned subagent name for matching rules.")
+    resolve.add_argument("--rule", type=number, help="Rule number selected by the agent. Use 0 for defaults.")
     add_parser = commands.add_parser("add", help="Register a new queued objective.")
     add_parser.add_argument("id", type=objective_key)
     add_parser.add_argument("title")
@@ -374,9 +452,10 @@ def main():
     update_parser.add_argument("--tokens", type=number, help="Total measured tokens for this objective.")
     for action in (add_parser, update_parser):
         action.add_argument("--priority", type=lambda value: number(value, 1), help="Lower numbers go first.")
-        action.add_argument("--owner", help="Agent ID. New objectives default to the current agent.")
+        action.add_argument("--owner", help="Agent ID. Unassigned work is claimed when it starts.")
         action.add_argument("--name", help="Agent display name.")
         action.add_argument("--model", help="Model assigned to this objective.")
+        action.add_argument("--reasoning", choices=("", *REASONING), help="Reasoning override. An empty value inherits routing.")
         action.add_argument("--note", help="Objective detail or reason work is waiting.")
     args = parser.parse_args()
     try:

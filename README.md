@@ -63,14 +63,25 @@ The **Overview** combines primary and subagent objectives for the selected proje
 
 | Status | Meaning |
 | --- | --- |
-| **Queued** | Waiting for its turn. Lower priorities go first, with creation order breaking ties. |
-| **Pending** | The objective is `working` or `waiting`. **Now** marks work with an active objective timer. |
+| **Queued** | Waiting for its turn. New objectives start unassigned unless an owner is specified. |
+| **Pending** | The objective is `working` or `waiting` and keeps its place in priority order. |
 | **Complete** | The agent marked the objective finished. Assignment, work time, and usage remain available. |
 
-- Drag a queued objective by its rank handle to change its place in the queue. **Move earlier** and **Move later** in task details provide the same control without dragging.
-- Use **Assigned model** in task details to record the model for the next execution. The agent applies that choice when the runtime supports it. The agent’s model in the activity panel comes from Codex telemetry.
+- Lower priorities appear first, with creation order breaking ties. Drag a queued objective by its rank handle to change its place among queued objectives. **Move earlier** and **Move later** in task details provide the same control.
+- Use **Assigned model** and **Reasoning level** in task details to override routing for that objective. The reasoning menu follows the selected model. Choose **Use routing** to inherit project settings for either field. The activity panel shows the latest model reported by Codex.
+- The objective list labels model overrides, default routes, and the latest agent turn. Task details also show older model entries where available.
 - Use **Reopen objective** on a completed item to send it to the end of the queue and preserve its assignment, work time, and token total.
 - Objective time accumulates while the objective is `working`. Agent turn time and latest-turn tokens come from Codex where available. The token summary totals reported objective counts.
+
+### Configure subagent routing
+
+Open **Routing** and select a project. Choose the primary agent’s model and reasoning level in Codex.
+
+The model pickers show models from the local Codex catalog. Choose **Custom model…** to enter a model ID yourself. For known models, the reasoning menu shows the supported levels.
+
+Set a default subagent model and reasoning level. Add rules with conditions written in plain language, for example “The objective requires a cross-module refactor and coordination with other agents.” The agent evaluates the rules in order and applies the first one that fits. Blank rule settings inherit project defaults. An objective’s explicit **Assigned model** takes precedence.
+
+The AgentDash skill reads the conditions before delegating. To inspect them, run `python3 objectives.py --project PROJECT resolve-subagent OBJECTIVE`. Add `--rule N` to see the effective settings for rule `N`, or use `--rule 0` for the defaults.
 
 ## Objectives CLI
 
@@ -109,6 +120,7 @@ To remove the user-wide installation, delete the Persevere entries from your use
 | --- | --- |
 | [install.sh](install.sh) | Installs the bundled skills and registers the user-wide Persevere hooks. |
 | [objectives.py](objectives.py) | Project and objective CLI, SQLite storage, and migrations. |
+| [routing.py](routing.py) | Subagent defaults, conditional rules, and effective model resolution. |
 | [server.py](server.py) | Local HTTP server, dashboard read and edit endpoints, and Codex telemetry adapter. |
 | [web/](web/) | Dashboard HTML, CSS, and JavaScript. |
 | [AgentDash skill](.agents/skills/agentdash/SKILL.md) | Workflow for tracking roadmaps and delegating objectives. |
