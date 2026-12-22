@@ -1,0 +1,60 @@
+{
+  "description": "Review stop attempts for active Persevere tasks.",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "persevere_dir=\"$PWD\"; while [ \"$persevere_dir\" != / ] && [ ! -f \"$persevere_dir/.agents/skills/persevere/scripts/review.py\" ]; do persevere_dir=\"$(dirname \"$persevere_dir\")\"; done; exec python3 \"$persevere_dir/.agents/skills/persevere/scripts/review.py\" hook",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "persevere_dir=\"$PWD\"; while [ \"$persevere_dir\" != / ] && [ ! -f \"$persevere_dir/.agents/skills/persevere/scripts/review.py\" ]; do persevere_dir=\"$(dirname \"$persevere_dir\")\"; done; exec python3 \"$persevere_dir/.agents/skills/persevere/scripts/review.py\" hook",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "persevere_dir=\"$PWD\"; while [ \"$persevere_dir\" != / ] && [ ! -f \"$persevere_dir/.agents/skills/persevere/scripts/review.py\" ]; do persevere_dir=\"$(dirname \"$persevere_dir\")\"; done; exec python3 \"$persevere_dir/.agents/skills/persevere/scripts/review.py\" hook",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "persevere_dir=\"$PWD\"; while [ \"$persevere_dir\" != / ] && [ ! -f \"$persevere_dir/.agents/skills/persevere/scripts/review.py\" ]; do persevere_dir=\"$(dirname \"$persevere_dir\")\"; done; exec python3 \"$persevere_dir/.agents/skills/persevere/scripts/review.py\" hook",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "persevere_dir=\"$PWD\"; while [ \"$persevere_dir\" != / ] && [ ! -f \"$persevere_dir/.agents/skills/persevere/scripts/review.py\" ]; do persevere_dir=\"$(dirname \"$persevere_dir\")\"; done; exec python3 \"$persevere_dir/.agents/skills/persevere/scripts/review.py\" hook",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}
