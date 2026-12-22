@@ -15,6 +15,22 @@ python3 server.py
 
 Leave the server running and open [AgentDash](http://127.0.0.1:8765/).
 
+### Trust the Codex hooks
+
+After setup, restart Codex and open a fresh thread in the AgentDash checkout. If Codex prompts for project trust, approve it after reviewing the checkout. In the new thread, enter `/hooks`, review all five entries in [`.codex/hooks.json`](.codex/hooks.json), and mark each one as **Trusted**. [Codex hook trust](https://developers.openai.com/codex/hooks#review-and-trust-hooks)
+
+`$agentdash` tracks work through the objectives CLI. These hooks support automatic stop reviews for tasks that activate `$persevere`.
+
+| Hook | What Persevere uses it for |
+| --- | --- |
+| `UserPromptSubmit` | Clears any unused review when the user sends a new prompt. |
+| `Stop` | Requires a fresh review before the main agent can stop. |
+| `SubagentStart` | Clears any unused review for the subagent when it starts. |
+| `SubagentStop` | Requires a fresh review before an active Persevere subagent can stop. |
+| `Interrupt` | Clears any unused review when the user interrupts the thread. |
+
+For automatic enforcement in another workspace, Codex needs to load and trust the hooks there as well.
+
 ## Use AgentDash
 
 Open Codex in the workspace you want to track and send a prompt such as this.
@@ -32,8 +48,6 @@ Start a task in Codex with a prompt such as this.
 > $persevere Implement CSV export and verify it against a sample project.
 
 The skill asks the agent to review each proposed stop against the requested outcome. The review helper takes a stopping justification and a list of outstanding requirements. It returns **complete** when all requirements are accounted for, **blocked** when every remaining requirement needs outside help, or **continue** when the agent can still make progress. The agent is responsible for verifying its report against the actual work.
-
-For automatic enforcement in AgentDash, open Codex in the checkout as a trusted project, then use `/hooks` to review and trust the entries in `.codex/hooks.json`. These hooks act on tasks that activate `$persevere`. The installer makes the skill available in other workspaces. Automatic enforcement in those workspaces requires a hook configuration that Codex loads and trusts there. [Codex hook trust](https://developers.openai.com/codex/hooks#review-and-trust-hooks)
 
 The [Persevere skill](.agents/skills/persevere/SKILL.md) describes the JSON review format and what to do with each result.
 
