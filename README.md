@@ -4,55 +4,61 @@ AgentDash is a local dashboard for work tracked by Codex agents. A project holds
 
 ## Quickstart
 
-You’ll need Git, Python 3.10 or newer, and a browser. The terminal steps work without Codex.
+You’ll need Git, Python 3.10 or newer, and a browser. Use Codex to run the bundled skills.
 
-1. **Clone the project and enter the checkout.** If you already cloned it, open a terminal in the AgentDash folder and skip to step 2.
+```sh
+git clone https://github.com/danieldaugherty/agentdash.git
+cd agentdash
+./install.sh
+python3 server.py
+```
 
-   ```sh
-   git clone https://github.com/danieldaugherty/agentdash.git
-   cd agentdash
-   ```
+Leave the server running and open [AgentDash](http://127.0.0.1:8765/).
 
-2. **Install the Codex skills.** Run this from the checkout. Codex can then find `$agentdash` and `$persevere` in other workspaces.
+## Use AgentDash
 
-   ```sh
-   ./install.sh
-   ```
+Open Codex in the workspace you want to track and send a prompt such as this.
 
-3. **Start the dashboard.** Leave this terminal running and open [http://127.0.0.1:8765/](http://127.0.0.1:8765/). On a fresh install, the dashboard starts empty.
+> $agentdash Add the upcoming work from our roadmap to AgentDash. Create one queued objective per concrete deliverable, preserve execution order, and reuse existing objectives.
 
-   ```sh
-   python3 server.py
-   ```
+The agent can list projects, select one, or create a named project. The first objective can create the default project automatically. The default name comes from the Git repository directory, or the current directory outside Git. Standard Git worktrees share the repository’s default project. Project selection is per Codex thread, or per local workspace when running the CLI outside Codex.
 
-4. **Add your first objective.** Open a second terminal in the AgentDash folder and run:
+Select the project in the dashboard to see its objectives and queue order.
 
-   ```sh
-   python3 objectives.py project create
-   python3 objectives.py add quickstart-check "Check that an objective appears in the dashboard"
-   ```
+## Use Persevere
 
-5. **Find the objective.** Return to the browser and select the project named by the first command, usually `agentdash`. Within five seconds, **Check that an objective appears in the dashboard** should show up under **Queued**. Once you see it, mark it done in the second terminal:
+Start a task in Codex with a prompt such as this.
 
-   ```sh
-   python3 objectives.py update quickstart-check --state complete
-   ```
+> $persevere Implement CSV export and verify it against a sample project.
 
-To add real work, open Codex in the workspace you want to track and follow [Track a roadmap](#track-a-roadmap). Press **Ctrl+C** in the server terminal when you’re done using the dashboard.
+The skill asks the agent to review each proposed stop against the requested outcome. The review helper takes a stopping justification and a list of outstanding requirements. It returns **complete** when all requirements are accounted for, **blocked** when every remaining requirement needs outside help, or **continue** when the agent can still make progress. The agent is responsible for verifying its report against the actual work.
 
-### Installation details
+For automatic enforcement in AgentDash, open Codex in the checkout as a trusted project, then use `/hooks` to review and trust the entries in `.codex/hooks.json`. These hooks act on tasks that activate `$persevere`. The installer makes the skill available in other workspaces. Automatic enforcement in those workspaces requires a hook configuration that Codex loads and trusts there. [Codex hook trust](https://developers.openai.com/codex/hooks#review-and-trust-hooks)
+
+The [Persevere skill](.agents/skills/persevere/SKILL.md) describes the JSON review format and what to do with each result.
+
+## Installation details
 
 The installer links `agentdash` and `persevere` into `~/.agents/skills`. Rerunning it accepts links that already point to this checkout. If a skill name is taken by a different directory or link, the installer reports the conflict. Keep the checkout at its installed location while using the links. If your Codex session still lacks a newly installed skill, restart it. [Codex skill locations](https://developers.openai.com/codex/skills#where-codex-loads-local-skills)
 
 To use another port, run `python3 server.py --port 8766` and open [port 8766](http://127.0.0.1:8766/). The server listens on loopback.
 
-## Track a roadmap
+## Use the dashboard
 
-In a Codex thread for the project, send a prompt such as:
+The **Overview** combines primary and subagent objectives for the selected project. Filter by status, search by objective or agent, or open a row for details. The **Agents** view shows assignments, models, and latest recorded turn activity.
 
-> $agentdash Add the upcoming work from our roadmap to AgentDash. Create one queued objective per concrete deliverable, preserve execution order, and reuse existing objectives.
+| Status | Meaning |
+| --- | --- |
+| **Queued** | Waiting for its turn. Lower priorities go first, with creation order breaking ties. |
+| **Pending** | The objective is `working` or `waiting`. **Now** marks work with an active objective timer. |
+| **Complete** | The agent marked the objective finished. Assignment, work time, and usage remain available. |
 
-The agent can list projects, select one, or create a named project. The first objective can create the default project automatically. The default name comes from the Git repository directory, or the current directory outside Git. Standard Git worktrees share the repository’s default project. Project selection is per Codex thread, or per local workspace when running the CLI outside Codex.
+- Drag a queued objective by its rank handle to change its place in the queue. **Move earlier** and **Move later** in task details provide the same control without dragging.
+- Use **Assigned model** in task details to record the model for the next execution. The agent applies that choice when the runtime supports it. The agent’s model in the activity panel comes from Codex telemetry.
+- Use **Reopen objective** on a completed item to send it to the end of the queue and preserve its assignment, work time, and token total.
+- Objective time accumulates while the objective is `working`. Agent turn time and latest-turn tokens come from Codex where available. The token summary totals reported objective counts.
+
+## Objectives CLI
 
 For direct CLI use, run `objectives.py` from the workspace you’re tracking. Use the script’s absolute path from another checkout so AgentDash derives the default project from the working directory.
 
@@ -70,33 +76,6 @@ python3 objectives.py --project release-readiness update verify-import --state c
 Use the project ID returned by `project create` or displayed by `project list`. Pass `--project` before a command to target a project without changing the current selection. Run `python3 objectives.py --help` or `python3 objectives.py update --help` for all options.
 
 Each objective has a stable ID within its project. When delegating, give the subagent the project and objective IDs so it can update the same row. The subagent can claim it with `update OBJECTIVE_ID --owner "$CODEX_THREAD_ID" --state working` and the shared project selected. The CLI also accepts an explicit `--owner` outside Codex. Use `--name` for the agent’s display name and `--tokens` for the measured cumulative token count attributable to that objective.
-
-## Use the dashboard
-
-The **Overview** combines primary and subagent objectives for the selected project. Filter by status, search by objective or agent, or open a row for details. The **Agents** view shows assignments, models, and latest recorded turn activity.
-
-| Status | Meaning |
-| --- | --- |
-| **Queued** | Waiting for its turn. Lower priorities go first, with creation order breaking ties. |
-| **Pending** | The objective is `working` or `waiting`. **Now** marks work with an active objective timer. |
-| **Complete** | The agent marked the objective finished. Assignment, work time, and usage remain available. |
-
-- Drag a queued objective by its rank handle to change its place in the queue. **Move earlier** and **Move later** in task details provide the same control without dragging.
-- Use **Assigned model** in task details to record the model for the next execution. The agent applies that choice when the runtime supports it. The agent’s model in the activity panel comes from Codex telemetry.
-- Use **Reopen objective** on a completed item to send it to the end of the queue and preserve its assignment, work time, and token total.
-- Objective time accumulates while the objective is `working`. Agent turn time and latest-turn tokens come from Codex where available. The token summary totals reported objective counts.
-
-## Use Persevere
-
-Start a task in Codex with a prompt such as:
-
-> $persevere Implement CSV export and verify it against a sample project.
-
-The skill asks the agent to review each proposed stop against the requested outcome. The review helper takes a stopping justification and a list of outstanding requirements. It returns **complete** when all requirements are accounted for, **blocked** when every remaining requirement needs outside help, or **continue** when the agent can still make progress. The agent is responsible for verifying its report against the actual work.
-
-For automatic enforcement in AgentDash, open Codex in the checkout as a trusted project, then use `/hooks` to review and trust the entries in `.codex/hooks.json`. These hooks act on tasks that activate `$persevere`. The installer makes the skill available in other workspaces. Automatic enforcement in those workspaces requires a hook configuration that Codex loads and trusts there. [Codex hook trust](https://developers.openai.com/codex/hooks#review-and-trust-hooks)
-
-The [Persevere skill](.agents/skills/persevere/SKILL.md) describes the JSON review format and what to do with each result.
 
 ## Storage and configuration
 
