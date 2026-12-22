@@ -2,6 +2,8 @@
 
 AgentDash is a local dashboard for work tracked by Codex agents. A project holds a shared roadmap of objectives, including work assigned to subagents. Agents manage the roadmap with `$agentdash` or the objectives CLI. The dashboard shows queue order, status, assigned models, work time, and available token counts. The bundled `$persevere` skill helps an agent keep working until its task is verified or requires outside help.
 
+![AgentDash overview showing objective priorities, statuses, agent activity, and token usage](docs/agentdash-overview.png)
+
 ## Quickstart
 
 You’ll need Git, Python 3.10 or newer, and a browser. Use Codex to run the bundled skills.
