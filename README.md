@@ -19,17 +19,13 @@ Leave the server running and open [AgentDash](http://127.0.0.1:8765/).
 
 ### Trust the Codex hooks
 
-Open a new Codex thread in any folder. Enter `/hooks` and mark all five Persevere hooks as **Trusted**. The installer registers them in your user-wide Codex settings. [Codex hook trust](https://developers.openai.com/codex/hooks#review-and-trust-hooks)
+Open a new Codex thread in any folder. Enter `/hooks` and mark all AgentDash and Persevere hooks as **Trusted**. The installer registers them in your user-wide Codex settings. [Codex hook trust](https://developers.openai.com/codex/hooks#review-and-trust-hooks)
 
-`$agentdash` tracks work through the objectives CLI. These hooks support automatic stop reviews for tasks that activate `$persevere`.
-
-| Hook | What Persevere uses it for |
-| --- | --- |
-| `UserPromptSubmit` | Clears any unused review when the user sends a new prompt. |
-| `Stop` | Requires a fresh review before the main agent can stop. |
-| `SubagentStart` | Clears any unused review for the subagent when it starts. |
-| `SubagentStop` | Requires a fresh review before an active Persevere subagent can stop. |
-| `Interrupt` | Clears any unused review when the user interrupts the thread. |
+| Skill | Hooks | Purpose |
+| --- | --- | --- |
+| AgentDash | `PostToolUse`, `Stop`, `SubagentStop` | Deliver pause requests after tool calls and give agents a chance to checkpoint before their turn ends. |
+| Persevere | `Stop`, `SubagentStop` | Require a fresh stop review on tasks that activate Persevere. |
+| Persevere | `UserPromptSubmit`, `SubagentStart`, `Interrupt` | Clear any unused stop review when a prompt starts, a subagent starts, or the user interrupts a thread. |
 
 ## Use AgentDash
 
@@ -40,6 +36,8 @@ Open Codex in the workspace you want to track and send a prompt such as this.
 The agent can list projects, select one, or create a named project. The first objective can create the default project automatically. The default name comes from the Git repository directory, or the current directory outside Git. Standard Git worktrees share the repository’s default project. Project selection is per Codex thread, or per local workspace when running the CLI outside Codex.
 
 Select the project in the dashboard to see its objectives and queue order.
+
+When an agent or subagent hits a blocker it cannot resolve, the skill tells it to record the reason and what would let work resume on the objective. It then moves to the next ready objective. You can review and edit the reason in the dashboard.
 
 ## Use Persevere
 
@@ -55,24 +53,27 @@ The [Persevere skill](.agents/skills/persevere/SKILL.md) describes the JSON revi
 
 ## Installation details
 
-The installer links `agentdash` and `persevere` into `~/.agents/skills` and adds Persevere to your user-wide hook file, normally `~/.codex/hooks.json`. If you installed an earlier version, rerun `./install.sh` to register the hooks. Keep the AgentDash folder in place while using the links. If a skill name is taken by a different directory or link, the installer reports the conflict. [Codex skill locations](https://developers.openai.com/codex/skills#where-codex-loads-local-skills)
+The installer links `agentdash` and `persevere` into `~/.agents/skills` and registers both skills' hooks in your user-wide hook file, normally `~/.codex/hooks.json`. If you installed an earlier version, rerun `./install.sh` to register the hooks. Keep the AgentDash folder in place while using the links. If a skill name is taken by a different directory or link, the installer reports the conflict. [Codex skill locations](https://developers.openai.com/codex/skills#where-codex-loads-local-skills)
 
 To use another port, run `python3 server.py --port 8766` and open [port 8766](http://127.0.0.1:8766/). The server listens on loopback.
 
 ## Use the dashboard
 
-The **Overview** combines primary and subagent objectives for the selected project. Filter by status, search by objective or agent, or open a row for details. The **Agents** view shows assignments, models, and latest recorded turn activity.
+The **Overview** combines primary and subagent objectives for the selected project. Filter by status, search by objective or agent, or open a row for details. In **Agents**, **Working now** lists running agents and subagents with links to their active objectives. When a subagent supports an objective in the same Codex turn, its row can show the parent objective as supporting work.
 
 | Status | Meaning |
 | --- | --- |
 | **Queued** | Waiting for its turn. New objectives start unassigned unless an owner is specified. |
 | **Pending** | The objective is `working` or `waiting` and keeps its place in priority order. |
+| **Blocked** | Work requires a blocker to be resolved. The saved reason is visible in the list and task details. |
 | **Complete** | The agent marked the objective finished. Assignment, work time, and usage remain available. |
 
 - Lower priorities appear first, with creation order breaking ties. Drag a queued objective by its rank handle to change its place among queued objectives. **Move earlier** and **Move later** in task details provide the same control.
 - Use **Assigned model** and **Reasoning level** in task details to override routing for that objective. The reasoning menu follows the selected model. Choose **Use routing** to inherit project settings for either field. The activity panel shows the latest model reported by Codex.
 - The objective list labels model overrides, default routes, and the latest agent turn. Task details also show older model entries where available.
 - Use **Reopen objective** on a completed item to send it to the end of the queue and preserve its assignment, work time, and token total.
+- Use **Mark blocked** in task details and enter a reason. The timer stops and the objective keeps its priority. Use **Edit reason** to update the blocker or **Unblock objective** to return the objective to the queue.
+- Use **Pause objective** in task details or **Pause project work** beside the project picker. Both block new claims for the affected work. With trusted AgentDash hooks, Codex delivers **Pause requested** after a supported tool call or as the assigned agent prepares to end its turn. Commands already running can finish. The timer stops when the agent saves a checkpoint. Resuming makes the work eligible at its existing priority. Objectives paused individually stay on hold when you resume the project.
 - Objective time accumulates while the objective is `working`. Agent turn time and latest-turn tokens come from Codex where available. The token summary totals reported objective counts.
 
 ### Configure subagent routing
@@ -96,13 +97,17 @@ python3 objectives.py project use release-readiness
 python3 objectives.py --project release-readiness add verify-import "Verify the CSV import with a sample export" --priority 10
 python3 objectives.py --project release-readiness list
 python3 objectives.py --project release-readiness update verify-import --state working
-python3 objectives.py --project release-readiness update verify-import --state waiting --note "Waiting for the sample export"
+python3 objectives.py --project release-readiness update verify-import --state blocked --blocked-reason "Need the sample export from the user"
+python3 objectives.py --project release-readiness update verify-import --state queued
+python3 objectives.py --project release-readiness update verify-import --state working
 python3 objectives.py --project release-readiness update verify-import --state complete --note "Verified with two sample exports"
 ```
 
 Use the project ID returned by `project create` or displayed by `project list`. Pass `--project` before a command to target a project without changing the current selection. Run `python3 objectives.py --help` or `python3 objectives.py update --help` for all options.
 
 Each objective has a stable ID within its project. When delegating, give the subagent the project and objective IDs so it can update the same row. The subagent can claim it with `update OBJECTIVE_ID --owner "$CODEX_THREAD_ID" --state working` and the shared project selected. The CLI also accepts an explicit `--owner` outside Codex. Use `--name` for the agent’s display name and `--tokens` for the measured cumulative token count attributable to that objective.
+
+Agents can check for pause requests in the `pause` field from `list`. After reaching a safe stopping point, the assigned agent can run `python3 objectives.py --project PROJECT checkpoint OBJECTIVE --note "Saved progress and the next step"` to acknowledge the pause and record progress for resuming.
 
 ## Storage and configuration
 
@@ -114,17 +119,18 @@ Each objective has a stable ID within its project. When delegating, give the sub
 
 The objective CLI and Persevere helper run independently of the dashboard server. An older AgentDash store migrates its boards on first access. Boards with a recorded workspace join that workspace’s project. Boards without workspace metadata become their own projects. Existing objective state and metrics carry over.
 
-To remove the user-wide installation, delete the Persevere entries from your user hook file and remove the two symlinks in `~/.agents/skills` after confirming they point at the AgentDash folder. The databases are stored separately.
+To remove the user-wide installation, delete the AgentDash and Persevere entries from your user hook file and remove the two symlinks in `~/.agents/skills` after confirming they point at the AgentDash folder. The databases are stored separately.
 
 ## Project files
 
 | Path | Purpose |
 | --- | --- |
-| [install.sh](install.sh) | Installs the bundled skills and registers the user-wide Persevere hooks. |
+| [install.sh](install.sh) | Installs the bundled skills and registers their user-wide Codex hooks. |
 | [objectives.py](objectives.py) | Project and objective CLI, SQLite storage, and migrations. |
 | [routing.py](routing.py) | Subagent defaults, conditional rules, and effective model resolution. |
 | [server.py](server.py) | Local HTTP server, dashboard read and edit endpoints, and Codex telemetry adapter. |
 | [web/](web/) | Dashboard HTML, CSS, and JavaScript. |
 | [AgentDash skill](.agents/skills/agentdash/SKILL.md) | Workflow for tracking roadmaps and delegating objectives. |
 | [Persevere skill](.agents/skills/persevere/SKILL.md) | Stop review instructions and helper. |
-| [Hook installer](.agents/skills/persevere/scripts/install_hooks.py) | Registers the Codex lifecycle hooks used by Persevere. |
+| [Pause hook](.agents/skills/agentdash/scripts/pause_hook.py) | Delivers pause requests to assigned Codex agents at tool and stop boundaries. |
+| [Hook installer](.agents/skills/persevere/scripts/install_hooks.py) | Registers the Codex hooks used by AgentDash and Persevere. |

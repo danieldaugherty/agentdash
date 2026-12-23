@@ -43,12 +43,16 @@
             <h1 id="page-title">Agent dashboard</h1>
             <p id="page-description">Monitor objectives, execution order, and agent activity.</p>
           </div>
-          <label class="project-control" id="project-control" hidden>
-            <span>Project</span>
-            <select id="project" aria-label="Project"></select>
-          </label>
+          <div class="project-controls" id="project-control" hidden>
+            <label class="project-control">
+              <span>Project</span>
+              <select id="project" aria-label="Project"></select>
+            </label>
+            <button class="detail-action pause-work-button" id="pause-work" type="button" hidden>Pause project work</button>
+          </div>
         </header>
 
+        <p class="notice" id="work-pause-notice" role="status" hidden></p>
         <p class="notice" id="notice" role="status" hidden></p>
         <p class="sr-only" id="action-status" role="status"></p>
         <div id="overview">
@@ -87,7 +91,7 @@
             <div class="side-panels">
               <section class="panel activity-panel" aria-labelledby="activity-heading">
                 <header class="panel-head">
-                  <div><h2 id="activity-heading">Agent activity</h2><p>Models and elapsed work time</p></div>
+                  <div><h2 id="activity-heading">Agent activity</h2><p>Current objectives and elapsed work time</p></div>
                   <span class="running-count" id="running-count"></span>
                 </header>
                 <div id="agent-list"></div>
@@ -105,7 +109,7 @@
         </div>
 
         <section class="panel agents-view" id="agents" aria-label="Agents" hidden>
-          <header class="panel-head"><div><h2>Agent team</h2><p>Assignments, models, and latest turn activity</p></div></header>
+          <header class="panel-head"><div><h2>Agent team</h2><p>Active agents, subagents, and their assignments</p></div></header>
           <div id="agent-directory"></div>
         </section>
 

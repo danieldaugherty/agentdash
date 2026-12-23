@@ -12,7 +12,8 @@ import time
 
 from routing import REASONING, SCHEMA as ROUTING_SCHEMA, codex_models, read_policy, resolve_policy, verify_effort
 
-STATES = ("queued", "working", "waiting", "complete")
+LEGACY_STATES = ("queued", "working", "waiting", "complete")
+STATES = (*LEGACY_STATES, "blocked")
 KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 OBJECTIVES = """
 CREATE TABLE IF NOT EXISTS objectives (
@@ -22,7 +23,7 @@ CREATE TABLE IF NOT EXISTS objectives (
     owner_id TEXT,
     owner_name TEXT,
     model TEXT,
-    state TEXT NOT NULL CHECK (state IN ('queued', 'working', 'waiting', 'complete')),
+    state TEXT NOT NULL CHECK (state IN ({states})),
     priority INTEGER NOT NULL CHECK (priority > 0),
     note TEXT,
     tokens INTEGER,
@@ -30,6 +31,7 @@ CREATE TABLE IF NOT EXISTS objectives (
     started_at_ms INTEGER,
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
+    {extra}
     PRIMARY KEY (project_id, id)
 )
 """
@@ -159,6 +161,10 @@ def migrate_boards(db):
         """, fields)
 
 
+def create_objectives_table(db, states=LEGACY_STATES, extra=""):
+    db.execute(OBJECTIVES.format(states=", ".join(repr(state) for state in states), extra=extra))
+
+
 def initialize_projects(db):
     old = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='objectives'").fetchone()
     if old:
@@ -170,7 +176,7 @@ def initialize_projects(db):
     db.execute("""CREATE TABLE legacy_boards (
         board_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id)
     )""")
-    db.execute(OBJECTIVES)
+    create_objectives_table(db)
     if old:
         migrate_boards(db)
         db.execute("DROP TABLE session_objectives")
@@ -179,7 +185,7 @@ def initialize_projects(db):
 def migrate_queued_assignments(db, rebuild):
     if rebuild:
         db.execute("ALTER TABLE objectives RENAME TO owned_objectives")
-        db.execute(OBJECTIVES)
+        create_objectives_table(db)
         db.execute("INSERT INTO objectives SELECT * FROM owned_objectives")
         db.execute("DROP TABLE owned_objectives")
     # Preserve the old planning placeholders without treating them as live assignments.
@@ -195,8 +201,27 @@ def migrate_queued_assignments(db, rebuild):
     """)
 
 
+def migrate_blocked_objectives(db):
+    db.execute("ALTER TABLE objectives RENAME TO objectives_v7")
+    create_objectives_table(db, STATES, """
+        recorded_model TEXT,
+        reasoning TEXT,
+        paused_at_ms INTEGER,
+        blocked_reason TEXT CHECK (
+            (state = 'blocked' AND blocked_reason IS NOT NULL AND length(trim(blocked_reason)) > 0)
+            OR (state != 'blocked' AND blocked_reason IS NULL)
+        ),
+    """)
+    columns = (
+        "project_id, id, title, owner_id, owner_name, model, state, priority, note, tokens, work_ms, "
+        "started_at_ms, created_at_ms, updated_at_ms, recorded_model, reasoning, paused_at_ms"
+    )
+    db.execute(f"INSERT INTO objectives ({columns}) SELECT {columns} FROM objectives_v7")
+    db.execute("DROP TABLE objectives_v7")
+
+
 def initialize(db):
-    if db.execute("PRAGMA user_version").fetchone()[0] >= 5:
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 8:
         return
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -211,7 +236,19 @@ def initialize(db):
             db.execute("ALTER TABLE objectives ADD COLUMN recorded_model TEXT")
         if version < 5:
             db.execute("ALTER TABLE objectives ADD COLUMN reasoning TEXT")
-            db.execute("PRAGMA user_version=5")
+        if version < 6:
+            db.execute("ALTER TABLE objectives ADD COLUMN paused_at_ms INTEGER")
+        if version < 7:
+            db.execute("""CREATE TABLE project_pause (
+                project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+                paused_at_ms INTEGER NOT NULL
+            )""")
+            if version == 6:
+                db.execute("INSERT INTO project_pause SELECT projects.id, work_pause.paused_at_ms FROM projects CROSS JOIN work_pause")
+                db.execute("DROP TABLE work_pause")
+        if version < 8:
+            migrate_blocked_objectives(db)
+            db.execute("PRAGMA user_version=8")
 
 
 @contextmanager
@@ -237,6 +274,75 @@ def read_objectives(db, project):
     return [dict(row) for row in db.execute(
         "SELECT * FROM objectives WHERE project_id=? ORDER BY priority, created_at_ms, id", (project,)
     )]
+
+
+def project_paused(db, project):
+    return db.execute("SELECT 1 FROM project_pause WHERE project_id=?", (project,)).fetchone() is not None
+
+
+def pause_scope(item, paused_project):
+    if item["state"] == "complete":
+        return None
+    if item["paused_at_ms"] is not None:
+        return "objective"
+    return "project" if paused_project else None
+
+
+def set_project_pause(db, project, paused, now):
+    if paused:
+        db.execute("INSERT OR IGNORE INTO project_pause VALUES (?, ?)", (project, now))
+    elif db.execute("DELETE FROM project_pause WHERE project_id=?", (project,)).rowcount:
+        db.execute("""
+            UPDATE objectives SET state='queued', updated_at_ms=?
+            WHERE project_id=? AND state='working' AND started_at_ms IS NULL AND paused_at_ms IS NULL
+        """, (now, project))
+
+
+def set_objective_pause(db, project, key, paused, now):
+    if paused:
+        db.execute("""
+            UPDATE objectives SET paused_at_ms=?, updated_at_ms=?
+            WHERE project_id=? AND id=? AND state!='complete' AND paused_at_ms IS NULL
+        """, (now, now, project, key))
+    else:
+        db.execute("""
+            UPDATE objectives SET paused_at_ms=NULL, updated_at_ms=?,
+                state=CASE WHEN state='working' AND started_at_ms IS NULL AND
+                    NOT EXISTS (SELECT 1 FROM project_pause WHERE project_id=?) THEN 'queued' ELSE state END
+            WHERE project_id=? AND id=? AND paused_at_ms IS NOT NULL
+        """, (now, project, project, key))
+
+
+def check_work_available(item, paused_project):
+    if paused_project:
+        raise ValueError("Work is paused in this project.")
+    if item["paused_at_ms"] is not None:
+        raise ValueError("This objective is paused.")
+    if item["state"] == "blocked":
+        raise ValueError("Return this blocked objective to the queue before starting work.")
+
+
+def checkpoint(db, args, project, actor, now):
+    item = get_objective(db, project, args.id)
+    if item is None:
+        raise ValueError(f"No objective {args.id} in project {project}.")
+    if not pause_scope(item, project_paused(db, project)):
+        raise ValueError("The objective has no active pause request.")
+    if item["owner_id"] != actor:
+        raise ValueError("Only the assigned agent can checkpoint this objective.")
+    note = args.note.strip()
+    if not note:
+        raise ValueError("Record what was saved and what remains for the next run.")
+    if item["state"] == "queued" and item["started_at_ms"] is None and item["note"] == note:
+        return item
+    if item["state"] != "working":
+        raise ValueError("Only work in progress can be checkpointed.")
+    db.execute("""
+        UPDATE objectives SET state='queued', work_ms=work_ms + COALESCE(MAX(0, ? - started_at_ms), 0),
+            started_at_ms=NULL, note=?, tokens=COALESCE(?, tokens), updated_at_ms=?
+        WHERE project_id=? AND id=?
+    """, (now, note, args.tokens, now, project, args.id))
+    return get_objective(db, project, args.id)
 
 
 def add(db, args, project, owner, now):
@@ -295,7 +401,7 @@ def reorder_queue(db, project, key, target, position, now):
 
 def reopen_objective(db, project, key, now):
     changed = db.execute("""
-        UPDATE objectives SET state='queued', started_at_ms=NULL, updated_at_ms=?, priority=(
+        UPDATE objectives SET state='queued', started_at_ms=NULL, paused_at_ms=NULL, updated_at_ms=?, priority=(
             SELECT COALESCE(MAX(priority), 0) + 1 FROM objectives WHERE project_id=? AND state!='complete'
         )
         WHERE project_id=? AND id=? AND state='complete'
@@ -304,42 +410,49 @@ def reopen_objective(db, project, key, now):
         raise ValueError("This objective is no longer complete.")
 
 
-def update(db, args, project, actor, now):
-    previous = get_objective(db, project, args.id)
-    if previous is None:
-        raise ValueError(f"No objective {args.id} in project {project}.")
-    fields = dict(previous)
-    for key, value in {
-        "owner_id": args.owner, "state": args.state, "priority": args.priority, "note": args.note, "tokens": args.tokens,
-    }.items():
-        if value is not None:
-            fields[key] = value
+def update_objective(db, previous, changes, actor, now):
+    project = previous["project_id"]
+    paused_project = project_paused(db, project)
+    if changes.get("state") == "working":
+        check_work_available(previous, paused_project)
+    fields = {**previous, **changes}
+    if fields["state"] == "blocked":
+        if previous["state"] == "complete":
+            raise ValueError("Reopen the objective before marking it blocked.")
+        reason = fields["blocked_reason"]
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("Enter a blocked reason.")
+        fields["blocked_reason"] = reason.strip()
+    else:
+        if "blocked_reason" in changes:
+            raise ValueError("A blocked reason requires the blocked status.")
+        fields["blocked_reason"] = None
     if fields["state"] == "working" and not fields["owner_id"]:
         fields["owner_id"] = actor
-    if args.name is not None or fields["owner_id"] != previous["owner_id"]:
-        fields["owner_name"] = args.name
-    if args.model is not None:
-        fields["model"] = args.model
-    if args.reasoning is not None:
-        if args.reasoning:
-            verify_effort({"model": fields["model"], "reasoning": args.reasoning}, codex_models(codex_home()),
+    if "owner_name" not in changes and fields["owner_id"] != previous["owner_id"]:
+        fields["owner_name"] = None
+    if "reasoning" in changes:
+        if fields["reasoning"]:
+            verify_effort({"model": fields["model"], "reasoning": fields["reasoning"]}, codex_models(codex_home()),
                           read_policy(db, project)["default"]["model"])
-        fields["reasoning"] = args.reasoning or None
+        fields["reasoning"] = fields["reasoning"] or None
+    if fields["state"] == "complete":
+        fields["paused_at_ms"] = None
     if previous["started_at_ms"] is not None and fields["state"] != "working":
         fields["work_ms"] += max(0, now - previous["started_at_ms"])
         fields["started_at_ms"] = None
-    elif fields["state"] == "working" and previous["started_at_ms"] is None:
+    elif fields["state"] == "working" and previous["started_at_ms"] is None and not pause_scope(fields, paused_project):
         fields["started_at_ms"] = now
 
     if fields != dict(previous):
         fields["updated_at_ms"] = now
         db.execute(
             """UPDATE objectives SET owner_id=:owner_id, owner_name=:owner_name, model=:model, reasoning=:reasoning,
-                state=:state, priority=:priority, note=:note, tokens=:tokens, work_ms=:work_ms,
-                started_at_ms=:started_at_ms, updated_at_ms=:updated_at_ms
+                state=:state, blocked_reason=:blocked_reason, priority=:priority, note=:note, tokens=:tokens, work_ms=:work_ms,
+                started_at_ms=:started_at_ms, paused_at_ms=:paused_at_ms, updated_at_ms=:updated_at_ms
                 WHERE project_id=:project_id AND id=:id""", fields,
         )
-    return get_objective(db, project, args.id)
+    return get_objective(db, project, previous["id"])
 
 
 def project_command(db, args, workspace):
@@ -366,6 +479,7 @@ def resolve_subagent(args, workspace):
         item = get_objective(db, project["id"], args.id) if project else None
         if item is None:
             raise ValueError("Objective not found. Select its project with --project.")
+        check_work_available(item, project_paused(db, project["id"]))
         policy = read_policy(db, project["id"])
         settings = resolve_policy(policy, item, args.rule or 0, codex_models(codex_home()))
         if args.rule is None and policy["rules"]:
@@ -393,14 +507,17 @@ def run(args, workspace):
                     raise ValueError(f"Unknown project {args.project}.")
                 return []
             project = selected_project(db, workspace, args.project)
-            return read_objectives(db, project["id"]) if project else []
+            if not project:
+                return []
+            paused_project = project_paused(db, project["id"])
+            return [{**item, "pause": pause_scope(item, paused_project)} for item in read_objectives(db, project["id"])]
         with db:
             db.execute("BEGIN IMMEDIATE")
             if managing:
                 return project_command(db, args, workspace)
             project = selected_project(db, workspace, args.project)
             if project is None:
-                if args.command == "update":
+                if args.command != "add":
                     raise ValueError("Choose an existing project using 'project list' and 'project use'.")
                 project = ensure_default_project(db, workspace)
             now = int(time.time() * 1000)
@@ -408,7 +525,19 @@ def run(args, workspace):
             if args.command == "add":
                 owner = args.owner or (actor if args.name else None)
                 return dict(add(db, args, project["id"], owner, now))
-            return dict(update(db, args, project["id"], actor, now))
+            if args.command == "checkpoint":
+                return dict(checkpoint(db, args, project["id"], actor, now))
+            item = get_objective(db, project["id"], args.id)
+            if item is None:
+                raise ValueError(f"No objective {args.id} in project {project['id']}.")
+            changes = {
+                key: value for key, value in {
+                    "owner_id": args.owner, "owner_name": args.name, "model": args.model, "reasoning": args.reasoning,
+                    "state": args.state, "blocked_reason": args.blocked_reason, "priority": args.priority,
+                    "note": args.note, "tokens": args.tokens,
+                }.items() if value is not None
+            }
+            return dict(update_objective(db, item, changes, actor, now))
 
 
 def number(value, minimum=0):
@@ -449,7 +578,12 @@ def main():
     update_parser = commands.add_parser("update", help="Update an objective by its stable ID.")
     update_parser.add_argument("id", type=objective_key)
     update_parser.add_argument("--state", choices=STATES)
+    update_parser.add_argument("--blocked-reason", help="Reason an objective is blocked.")
     update_parser.add_argument("--tokens", type=number, help="Total measured tokens for this objective.")
+    checkpoint_parser = commands.add_parser("checkpoint", help="Save progress and acknowledge a pause request.")
+    checkpoint_parser.add_argument("id", type=objective_key)
+    checkpoint_parser.add_argument("--note", required=True, help="What was saved and what remains to resume.")
+    checkpoint_parser.add_argument("--tokens", type=number, help="Total measured tokens for this objective.")
     for action in (add_parser, update_parser):
         action.add_argument("--priority", type=lambda value: number(value, 1), help="Lower numbers go first.")
         action.add_argument("--owner", help="Agent ID. Unassigned work is claimed when it starts.")

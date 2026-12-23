@@ -51,30 +51,67 @@ def review(report):
         raise ValueError("Provide outstanding as an array, empty when the task is complete.")
     actionable = []
     reported = set()
+    reported_blockers = set()
+    paused = []
+    blocked = []
     for item in outstanding:
         if not isinstance(item, dict):
             raise ValueError("Each outstanding item must be a JSON object.")
         work = text(item, "work")
+        objective = None
         if "objective_id" in item:
-            reported.add(text(item, "objective_id"))
+            objective = text(item, "objective_id")
+            reported.add(objective)
         blocker = item.get("blocker")
         if blocker is None:
-            actionable.append({"work": work, "next_step": text(item, "next_step")})
+            action = {"work": work, "next_step": text(item, "next_step")}
+            if objective:
+                action["objective_id"] = objective
+            actionable.append(action)
         else:
             if not isinstance(blocker, dict):
                 raise ValueError("Provide blocker as an object with reason and requires.")
             text(blocker, "reason")
             text(blocker, "requires")
+            if objective:
+                reported_blockers.add(objective)
     if "roadmap_project" in report:
         project = text(report, "roadmap_project")
+        agent = agent_id()
         for item in unfinished_objectives(project):
-            if item["id"] not in reported:
+            objective_id = item["id"]
+            if item["state"] == "blocked":
+                blocked.append({"objective_id": objective_id, "work": item["title"], "reason": item["blocked_reason"]})
+            elif item.get("pause"):
+                actionable = [action for action in actionable if action.get("objective_id") != objective_id]
+                pause_action = {"objective_id": objective_id, "work": item["title"]}
+                if agent and item["owner_id"] == agent and item["state"] == "working" and item["started_at_ms"] is not None:
+                    actionable.append({
+                        **pause_action, "next_step": "Finish the current safe step and record an AgentDash checkpoint.",
+                    })
+                else:
+                    paused.append({
+                        **pause_action, "requires": "The user must resume the paused work in AgentDash.",
+                    })
+            elif objective_id in reported_blockers:
                 actionable.append({
-                    "objective_id": item["id"], "work": item["title"],
+                    "objective_id": objective_id, "work": item["title"],
+                    "next_step": "Save the reported blocker on this objective with AgentDash before stopping.",
+                })
+            elif objective_id not in reported:
+                actionable.append({
+                    "objective_id": objective_id, "work": item["title"],
                     "next_step": "Check this objective and advance it or report its concrete blocker.",
                 })
     if actionable:
         return {"decision": "continue", "actionable": actionable}
+    if paused or blocked:
+        result = {"decision": "blocked"}
+        if paused:
+            result["paused"] = paused
+        if blocked:
+            result["blocked"] = blocked
+        return result
     return {"decision": "blocked" if outstanding else "complete"}
 
 

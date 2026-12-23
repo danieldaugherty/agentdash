@@ -7,13 +7,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
 from pathlib import Path
+import re
 import sqlite3
 import time
 from urllib.parse import parse_qs, urlsplit
 
 from objectives import (
     codex_home, db_uri, get_objective, legacy_project, list_projects, open_store, project_row,
-    read_objectives, reopen_objective, reorder_queue, selected_project, workspace_root,
+    pause_scope, project_paused, read_objectives, reopen_objective, reorder_queue, selected_project,
+    set_objective_pause, set_project_pause, update_objective, workspace_root,
 )
 from routing import REASONING, codex_models, configuration, read_policy, resolve_policy, save_policy, verify_effort
 
@@ -26,8 +28,11 @@ OBJECTIVE_STATES = {
     "queued": ("queued", "Waiting in queue"),
     "working": ("pending", "In progress"),
     "waiting": ("pending", "Waiting"),
+    "blocked": ("blocked", "Blocked"),
     "complete": ("complete", "Finished"),
 }
+DELEGATION_PROJECT = re.compile(r"^AgentDash project:[ \t]*([a-z0-9-]+)[ \t]*$", re.MULTILINE)
+DELEGATION_OBJECTIVE = re.compile(r"^AgentDash objective:[ \t]*([a-z0-9-]+)[ \t]*$", re.MULTILINE)
 
 
 def decode(value):
@@ -91,6 +96,7 @@ def timing(turn):
 
 
 def codex_agents(owners):
+    """Read tracked agents and their currently running descendants."""
     path = CODEX_HOME / "state_5.sqlite"
     if not owners or not path.is_file():
         return {}
@@ -101,11 +107,22 @@ def codex_agents(owners):
         has_history = history.is_file()
         if has_history:
             db.execute("ATTACH DATABASE ? AS history", (db_uri(history),))
-        for owner in owners:
+        parents, children = {}, {}
+        for edge in db.execute("SELECT parent_thread_id, child_thread_id, status FROM thread_spawn_edges"):
+            parents[edge["child_thread_id"]] = edge["parent_thread_id"]
+            if edge["status"] == "open":
+                children.setdefault(edge["parent_thread_id"], []).append(edge["child_thread_id"])
+        candidates = set(owners)
+        frontier = list(owners)
+        for owner in frontier:
+            for child in children.get(owner, []):
+                if child not in candidates:
+                    candidates.add(child)
+                    frontier.append(child)
+        for owner in frontier:
             row = db.execute("""
-                SELECT t.id, t.rollout_path, t.model, t.agent_nickname, t.agent_path,
-                    (SELECT parent_thread_id FROM thread_spawn_edges WHERE child_thread_id=t.id LIMIT 1) AS parent
-                FROM threads t WHERE t.id=?
+                SELECT id, rollout_path, model, agent_nickname, agent_path, first_user_message, archived
+                FROM threads WHERE id=?
             """, (owner,)).fetchone()
             if row is None:
                 continue
@@ -113,33 +130,75 @@ def codex_agents(owners):
                 SELECT * FROM history.thread_turns WHERE thread_id=?
                 ORDER BY rollout_ordinal DESC LIMIT 1
             """, (row["id"],)).fetchone() if has_history else None
+            state = latest["status"] if latest else None
+            if owner not in owners and (state != "inProgress" or row["archived"]):
+                continue
             tokens, model = turn_usage(row, latest)
             seconds, started_at = timing(latest)
-            state = latest["status"] if latest else None
+            ancestors = []
+            parent = parents.get(owner)
+            while parent and parent != owner and parent not in ancestors:
+                ancestors.append(parent)
+                parent = parents.get(parent)
+            parent = parents.get(owner)
+            delegation = None
+            if parent and state == "inProgress":
+                delegation = delegated_objective(db, row, latest)
             agents[row["id"]] = {
-                "id": row["id"], "parentId": row["parent"],
-                "name": row["agent_nickname"] or row["agent_path"] or ("Subagent" if row["parent"] else "Primary agent"),
+                "id": row["id"], "parentId": parent,
+                "name": row["agent_nickname"] or row["agent_path"] or ("Subagent" if parent else "Primary agent"),
                 "model": model or row["model"],
                 "status": {
                     "inProgress": "Running", "completed": "Finished",
                     "failed": "Failed", "interrupted": "Interrupted",
                 }.get(state, "Idle"),
                 "hasTurn": latest is not None, "tokens": tokens, "seconds": seconds, "startedAt": started_at,
-                "objectiveId": None,
+                "objectiveId": None, "activeObjectiveIds": [],
+                "rootTurn": (dict(latest).get("root_turn_id") or latest["turn_id"]) if latest else None,
+                "ancestors": ancestors, "delegation": delegation,
             }
     return agents
 
 
-def objective_items(rows, policy, models):
+def delegated_objective(db, thread, turn):
+    item_id = dict(turn).get("first_user_item_id")
+    item = db.execute("""
+        SELECT item_json FROM history.thread_items WHERE thread_id=? AND turn_id=? AND item_id=?
+    """, (thread["id"], turn["turn_id"], item_id)).fetchone() if item_id else None
+    if item:
+        entry = decode(item["item_json"])
+        content = entry.get("content") if isinstance(entry, dict) else None
+        message = "\n".join(
+            part["text"] for part in content
+            if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+        ) if isinstance(content, list) else ""
+    else:
+        earlier = db.execute("""
+            SELECT 1 FROM history.thread_turns WHERE thread_id=? AND rollout_ordinal<? LIMIT 1
+        """, (thread["id"], turn["rollout_ordinal"])).fetchone()
+        message = "" if earlier else thread["first_user_message"] or ""
+    project = DELEGATION_PROJECT.search(message)
+    objective = DELEGATION_OBJECTIVE.search(message)
+    if project and objective:
+        return project[1], objective[1]
+    return None
+
+
+def objective_items(rows, policy, models, paused_project=False):
     ordered = sorted(rows, key=lambda entry: entry["state"] == "complete")
     for rank, row in enumerate(ordered, 1):
         state = row["state"]
+        pause = pause_scope(row, paused_project)
+        pausing = bool(pause and state == "working" and row["started_at_ms"] is not None)
         status, detail = OBJECTIVE_STATES[state]
+        if pause and state != "blocked":
+            status, detail = "pending", "Pause requested" if pausing else "Paused"
         yield {
             "id": row["id"], "ownerId": row["owner_id"], "title": row["title"], "model": row["model"],
             "recordedModel": row["recorded_model"],
             "reasoning": row["reasoning"],
-            "kind": row["note"] or "", "status": status, "state": detail,
+            "kind": row["note"] or "", "status": status, "state": detail, "blockedReason": row["blocked_reason"],
+            "pause": pause, "pauseRequested": pausing,
             "rank": rank if state != "complete" else None,
             "tokens": row["tokens"],
             "seconds": row["work_ms"] / 1000 if state in ("working", "complete", "waiting") or row["work_ms"] else None,
@@ -148,14 +207,19 @@ def objective_items(rows, policy, models):
         }
 
 
-def attach_objectives(rows, items, agents, owners):
+def attach_objectives(project, rows, items, agents, owners):
+    agents = {
+        key: agent for key, agent in agents.items()
+        if key in owners or not agent["delegation"] or agent["delegation"][0] == project
+    }
     for owner in owners:
         if owner not in agents:
             agents[owner] = {
                 "id": owner, "parentId": None,
                 "name": "Local agent" if owner.startswith("local:") else owner, "model": None, "status": "Idle",
                 "hasTurn": False, "tokens": None, "seconds": None, "startedAt": None,
-                "objectiveId": None,
+                "objectiveId": None, "activeObjectiveIds": [],
+                "rootTurn": None, "ancestors": [], "delegation": None,
             }
     named = set()
     for row in sorted(rows, key=lambda item: item["updated_at_ms"], reverse=True):
@@ -165,16 +229,39 @@ def attach_objectives(rows, items, agents, owners):
             named.add(owner)
     for item in sorted(items, key=lambda entry: entry["startedAt"] is None):
         agent = agents.get(item["ownerId"])
-        if agent is None or agent["objectiveId"] is not None:
+        if agent is None:
             continue
-        agent["objectiveId"] = item["id"]
-        if not agent["hasTurn"] and item["startedAt"]:
-            agent["status"] = "Running"
-            agent["seconds"] = 0
-            agent["startedAt"] = item["startedAt"]
+        if agent["objectiveId"] is None:
+            agent["objectiveId"] = item["id"]
+        if item["startedAt"] is not None:
+            agent["activeObjectiveIds"].append(item["id"])
+            if not agent["hasTurn"]:
+                agent["status"] = "Running"
+                agent["seconds"] = 0
+                agent["startedAt"] = agent["startedAt"] or item["startedAt"]
 
+    open_items = {
+        item["id"] for item in items
+        if item["status"] not in ("complete", "blocked") and (not item["pause"] or item["pauseRequested"])
+    }
     for agent in agents.values():
-        del agent["hasTurn"]
+        if agent["status"] != "Running":
+            agent["activeObjectiveIds"] = []
+            continue
+        delegated = agent["delegation"]
+        if delegated and delegated[0] == project and delegated[1] in open_items:
+            agent["activeObjectiveIds"] = [delegated[1]]
+        elif not agent["activeObjectiveIds"] and not delegated and agent["rootTurn"]:
+            for parent in agent["ancestors"]:
+                ancestor = agents.get(parent)
+                if (ancestor and ancestor["status"] == "Running" and ancestor["rootTurn"] == agent["rootTurn"]
+                        and len(ancestor["activeObjectiveIds"]) == 1):
+                    agent["activeObjectiveIds"] = ancestor["activeObjectiveIds"].copy()
+                    agent["supporting"] = True
+                    break
+    for agent in agents.values():
+        for key in ("hasTurn", "rootTurn", "ancestors", "delegation"):
+            agent.pop(key)
     return list(agents.values())
 
 
@@ -183,10 +270,12 @@ def read_live(selected=None, legacy=None):
     data = {
         "projects": [], "projectId": None, "items": [], "agents": [], "routing": None,
         "routingOptions": {"reasoning": REASONING, "models": models},
+        "projectPaused": False,
     }
     with open_store() as db:
         if db is None:
             return data
+        db.execute("BEGIN")
         projects = data["projects"] = list_projects(db)
         if not projects:
             return data
@@ -196,13 +285,14 @@ def read_live(selected=None, legacy=None):
             selected = migrated["project_id"] if migrated else None
         default = selected_project(db, WORKSPACE)
         project = selected if selected in available else default["id"] if default else projects[0]["id"]
+        paused_project = data["projectPaused"] = project_paused(db, project)
         rows = read_objectives(db, project)
         policy = read_policy(db, project)
         owners = dict.fromkeys(row["owner_id"] for row in rows if row["owner_id"])
         members = db.execute("SELECT agent_id FROM project_selections WHERE project_id=? ORDER BY agent_id", (project,))
         owners.update(dict.fromkeys(row["agent_id"] for row in members))
 
-    items = list(objective_items(rows, policy, models))
+    items = list(objective_items(rows, policy, models, paused_project))
     telemetry = {}
     try:
         telemetry = codex_agents(owners)
@@ -210,7 +300,7 @@ def read_live(selected=None, legacy=None):
         pass
     return {
         **data, "projectId": project, "items": items, "routing": policy,
-        "agents": attach_objectives(rows, items, telemetry, owners),
+        "agents": attach_objectives(project, rows, items, telemetry, owners),
     }
 
 
@@ -236,6 +326,16 @@ def edit_objective(command):
                 reorder_queue(db, project, key, target, position, now)
             elif action == "reopen":
                 reopen_objective(db, project, key, now)
+            elif action == "block":
+                update_objective(db, item, {"state": "blocked", "blocked_reason": command.get("reason")}, None, now)
+            elif action == "unblock":
+                if item["state"] != "blocked":
+                    raise ValueError("This objective is no longer blocked.")
+                update_objective(db, item, {"state": "queued"}, None, now)
+            elif action in ("pause", "resume"):
+                if item["state"] == "complete":
+                    raise ValueError("Reopen the objective before pausing it.")
+                set_objective_pause(db, project, key, action == "pause", now)
             elif action in ("model", "settings"):
                 if command.get("previousModel") != item["model"] or (
                     action == "settings" and command.get("previousReasoning") != item["reasoning"]
@@ -269,6 +369,23 @@ def edit_routing(command):
             if project_row(db, project) is None:
                 raise LookupError("Project not found.")
             return save_policy(db, project, command, models)
+
+
+def edit_work(command):
+    action = command.get("action")
+    project = command.get("project")
+    if action not in ("pause", "resume"):
+        raise ValueError("Choose pause or resume.")
+    if not isinstance(project, str) or not project:
+        raise ValueError("Choose a project.")
+    with open_store() as db:
+        if db is None:
+            raise LookupError("Project not found.")
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if project_row(db, project) is None:
+                raise LookupError("Project not found.")
+            set_project_pause(db, project, action == "pause", int(time.time() * 1000))
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -315,7 +432,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
-        if path not in ("/api/objectives", "/api/routing"):
+        if path not in ("/api/objectives", "/api/routing", "/api/work"):
             self.send_error(404)
             return
         if not self.local_host() or self.headers.get("Origin") != f"http://{self.headers.get('Host')}":
@@ -336,7 +453,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if path == "/api/routing":
                 self.send_json(200, {"routing": edit_routing(command)})
             else:
-                edit_objective(command)
+                if path == "/api/work":
+                    edit_work(command)
+                else:
+                    edit_objective(command)
                 self.send_json(200, {"ok": True})
         except LookupError as error:
             self.send_json(404, {"message": str(error)})

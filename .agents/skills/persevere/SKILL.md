@@ -32,6 +32,10 @@ When asked to work on the objective roadmap, work through the whole requested ro
 
 As each slot frees up, claim the highest-priority ready objective immediately. Keep the other slots running. If delegation is unavailable, work directly in priority order. Keep reading the current queue and refill slots until the requested roadmap is done or all remaining work is blocked.
 
-When reviewing a stop for an entire AgentDash project roadmap, include `"roadmap_project": "<project-id>"` in the review JSON. Add the objective's `objective_id` to each outstanding item from the project. The helper checks the live project list and returns **continue** if any unfinished objective was omitted. For a narrower assignment, review the requested objectives only.
+When reviewing a stop for an entire AgentDash project roadmap, include `"roadmap_project": "<project-id>"` in the review JSON. Add the objective's `objective_id` to each outstanding item from the project. The helper checks the live project list and returns **continue** if any ready objective was omitted. For a narrower assignment, review the requested objectives only.
+
+Record each tracked objective's blocker with AgentDash's `--state blocked --blocked-reason` before submitting the stop review, including for a single objective. For a full roadmap, the helper asks you to save any blocker reported against an objective that is still ready or working. It includes saved reasons in a blocked roadmap review. Continue with ready work and requeue an objective once its blocker clears.
+
+An AgentDash objective or project pause is a user decision to hold that work. Finish the current safe step and record an AgentDash checkpoint for each affected objective you own before submitting a stop review. For a narrower assignment, report the pause as the blocker and the user resuming work as the required action. For a full roadmap, the helper checks the live pause and asks you to finish any outstanding checkpoints you own. Keep working on other ready objectives in the requested scope.
 
 The AgentDash installer registers optional user-wide Codex hooks for activated tasks. Open a fresh Codex thread in any folder and use `/hooks` to review and trust the Persevere entries. The review helper also works when hooks are unavailable.

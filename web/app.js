@@ -11,6 +11,7 @@ const icons = {
   sliders: '<path d="M5 3v5m0 4v9M12 3v10m0 4v4m7-18v2m0 4v12M2 8h6m1 9h6m1-12h6"/>',
   grip: '<path d="M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01" stroke-width="3"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  blocked: '<circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/>',
   check: '<circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>',
   chart: '<path d="M4 19h16M7 15v-4m5 4V5m5 10V8"/>',
@@ -28,6 +29,7 @@ const statuses = {
   all: { name: 'All objectives', label: 'Total objectives', icon: 'list', description: 'Across all statuses' },
   queued: { name: 'Queued', icon: 'queue', description: 'Waiting in execution order' },
   pending: { name: 'Pending', icon: 'clock', description: 'In progress or awaiting action' },
+  blocked: { name: 'Blocked', icon: 'blocked', description: 'Waiting on a blocker' },
   complete: { name: 'Complete', icon: 'check', description: 'Finished objectives' },
 };
 
@@ -47,6 +49,7 @@ let dragging = null;
 let editing = false;
 let editError = '';
 let modelDraft = null;
+let blockedDraft = null;
 let routingProject = null;
 let routingRevision = null;
 let routingDirty = false;
@@ -79,7 +82,10 @@ function getAssignees(item) {
 }
 
 function statusBadge(item) {
-  return `<span class="status status-${item.status}" title="${safe(item.state)}"><i></i>${statuses[item.status].name}</span>`;
+  const paused = item.status === 'pending' && item.pause;
+  const label = paused ? item.state : statuses[item.status].name;
+  const style = paused ? 'paused' : item.status;
+  return `<span class="status status-${style}" title="${safe(item.state)}"><i></i>${label}</span>`;
 }
 
 function objectiveModelLabel(item, agent) {
@@ -92,7 +98,7 @@ function objectiveModelLabel(item, agent) {
 }
 
 function renderMetrics() {
-  const counts = { all: data.items.length, queued: 0, pending: 0, complete: 0 };
+  const counts = { all: data.items.length, queued: 0, pending: 0, blocked: 0, complete: 0 };
   data.items.forEach((item) => counts[item.status]++);
   $('metrics').innerHTML = Object.entries(statuses).map(([key, status]) => `
     <button class="metric metric-${key}" type="button" data-filter="${key}" aria-pressed="${filter === key}">
@@ -111,7 +117,7 @@ function renderFilters() {
 function renderObjectives() {
   const matches = data.items.filter((item) => (
     (filter === 'all' || item.status === filter)
-    && [item.title, item.kind, ...getAssignees(item).map((agent) => agent.name)]
+    && [item.title, item.kind, item.blockedReason || '', ...getAssignees(item).map((agent) => agent.name)]
       .some((text) => text.toLowerCase().includes(search))
   ));
   $('objective-rows').innerHTML = matches.length ? matches.map((item) => {
@@ -126,6 +132,7 @@ function renderObjectives() {
       <td class="objective-name">
         <button class="objective-title" type="button" data-objective="${safe(item.id)}">${safe(item.title)}</button>
         ${item.kind ? `<span class="objective-kind">${safe(item.kind)}</span>` : ''}
+        ${item.blockedReason ? `<span class="objective-kind objective-blocker">${safe(item.blockedReason)}</span>` : ''}
       </td>
       <td>${statusBadge(item)}</td>
       <td class="agent-col">
@@ -143,38 +150,51 @@ function renderObjectives() {
 }
 
 function agentRow(agent, item) {
-  const title = item?.title || data.items.find((entry) => entry.id === agent.objectiveId)?.title;
+  const running = agent.status === 'Running';
+  const active = (agent.activeObjectiveIds || []).map((id) => data.items.find((entry) => entry.id === id)).filter(Boolean);
+  const last = data.items.find((entry) => entry.id === agent.objectiveId);
+  const tasks = item ? [item] : running ? active : last ? [last] : [];
   return `<article class="agent-row">
     ${avatar(agent)}
     <div class="agent-info">
-      <strong>${safe(agent.name)}</strong>
+      <span class="agent-identity"><strong>${safe(agent.name)}</strong>${agent.parentId ? '<span class="agent-role">Subagent</span>' : ''}</span>
       <span class="model">${safe(agent.model || 'Model unavailable')}</span>
-      ${title ? `<span class="agent-task" title="${safe(title)}">${safe(title)}</span>` : ''}
+      ${tasks.map((task) => running && !item
+        ? `<button type="button" class="agent-task agent-task-link" data-objective="${safe(task.id)}" title="${safe(task.title)}">${task.pause ? 'Pause requested · ' : agent.supporting ? 'Supporting · ' : ''}${safe(task.title)}</button>`
+        : `<span class="agent-task" title="${safe(task.title)}">${safe(task.title)}</span>`).join('')}
+      ${running && !tasks.length ? '<span class="agent-task">No active objective linked</span>' : ''}
     </div>
     <div class="agent-state">
-      <span class="agent-status ${agent.status === 'Running' ? 'is-running' : ''}"><i></i>${safe(agent.status)}</span>
+      <span class="agent-status ${running ? 'is-running' : ''}"><i></i>${safe(agent.status)}</span>
       ${timer(agent)}
     </div>
   </article>`;
 }
 
 function renderAgents() {
-  const running = data.agents.filter((agent) => agent.status === 'Running').length;
-  $('running-count').textContent = `${running} running`;
+  const running = data.agents.filter((agent) => agent.status === 'Running');
+  const other = data.agents.filter((agent) => agent.status !== 'Running');
+  $('running-count').textContent = `${running.length} running`;
   $('nav-count').textContent = data.agents.length || '';
-  const ordered = [...data.agents].sort((a, b) => (
-    Number(Boolean(a.parentId)) - Number(Boolean(b.parentId))
-    || Number(b.status === 'Running') - Number(a.status === 'Running')
-  ));
-  $('agent-list').innerHTML = ordered.slice(0, 3).map((agent) => agentRow(agent)).join('') || '<p class="empty">No agents in this project yet.</p>';
-  $('agent-directory').innerHTML = ordered.length ? ordered.map((agent) => {
-    const items = data.items.filter((entry) => getAssignees(entry).includes(agent));
+  $('agent-list').innerHTML = (running.length ? running : other.slice(0, 3)).map((agent) => agentRow(agent)).join('')
+    || '<p class="empty">No agents in this project yet.</p>';
+  const directoryEntry = (agent, includeAssignments) => {
+    const items = includeAssignments ? data.items.filter((entry) => entry.ownerId === agent.id) : [];
     return `<div class="directory-entry">
       ${agentRow(agent)}
       ${items.length ? `<div class="agent-objectives">${items.map((item) => `<button type="button" class="assignment-link" data-objective="${safe(item.id)}">${safe(item.title)} ${icon('arrow-right')}</button>`).join('')}</div>` : ''}
       <div class="directory-tokens"><span>Latest turn tokens</span><strong>${exactTokens(agent.tokens)}</strong></div>
     </div>`;
-  }).join('') : '<p class="empty">No agents in this project yet.</p>';
+  };
+  $('agent-directory').innerHTML = `
+    <section aria-labelledby="working-agents-heading">
+      <h3 class="agent-group-heading" id="working-agents-heading">Working now <span>${running.length}</span></h3>
+      ${running.map((agent) => directoryEntry(agent, false)).join('') || '<p class="empty">No agents working right now.</p>'}
+    </section>
+    ${other.length ? `<section aria-labelledby="other-agents-heading">
+      <h3 class="agent-group-heading" id="other-agents-heading">Other agents</h3>
+      ${other.map((agent) => directoryEntry(agent, true)).join('')}
+    </section>` : ''}`;
 }
 
 function renderUsage() {
@@ -198,7 +218,8 @@ function renderDetails(item) {
   const queue = data.items.filter((entry) => entry.status === 'queued');
   const index = queue.indexOf(item);
   const focused = $('detail-content').contains(document.activeElement) ? document.activeElement : null;
-  const selection = focused?.id === 'objective-model-custom' ? [focused.selectionStart, focused.selectionEnd] : null;
+  const selection = ['objective-model-custom', 'blocked-reason'].includes(focused?.id)
+    ? [focused.selectionStart, focused.selectionEnd] : null;
   const plan = item.subagentPlan;
   const model = modelDraft?.value ?? item.model;
   $('detail-content').innerHTML = `
@@ -206,6 +227,19 @@ function renderDetails(item) {
       ${statusBadge(item)}
       <h3>${safe(item.title)}</h3>
       ${item.kind ? `<p>${safe(item.kind)}</p>` : ''}
+      ${item.status !== 'complete' && blockedDraft !== null ? `
+      <form id="blocked-form" class="blocker-form">
+        <label for="blocked-reason">Blocked reason</label>
+        <textarea id="blocked-reason" rows="3" required></textarea>
+        <div class="objective-actions">
+          <button class="detail-action" id="save-blocker" type="submit">${item.blockedReason ? 'Save reason' : 'Mark blocked'}</button>
+          <button class="detail-action" id="cancel-blocker" type="button">Cancel</button>
+        </div>
+      </form>` : item.blockedReason ? `
+      <div class="blocker-summary">
+        <h4>Blocked reason</h4>
+        <p>${safe(item.blockedReason)}</p>
+      </div>` : ''}
       <dl>
         <div><dt>Execution order</dt><dd>${item.rank ?? '—'}</dd></div>
         <div><dt>Current state</dt><dd>${safe(item.state)}</dd></div>
@@ -228,29 +262,41 @@ function renderDetails(item) {
         ${plan.hasRules ? '<span class="subagent-guidance">The agent checks routing rules before delegating.</span>' : ''}
       </p>` : ''}
       ${item.status === 'complete' ? '<div class="objective-actions"><button class="detail-action" id="reopen-objective" type="button">Reopen objective</button></div>' : ''}
-      ${index >= 0 && queue.length > 1 ? `<div class="objective-actions">
+      ${item.status !== 'complete' ? `<div class="objective-actions">
+        <button class="detail-action" id="pause-objective" type="button" ${item.pause === 'project' ? 'disabled' : ''}>${item.pause ? 'Resume objective' : 'Pause objective'}</button>
+        ${blockedDraft === null ? `<button class="detail-action" id="edit-blocker" type="button">${item.blockedReason ? 'Edit reason' : 'Mark blocked'}</button>` : ''}
+        ${item.status === 'blocked' ? '<button class="detail-action" id="unblock-objective" type="button">Unblock objective</button>' : ''}
+        ${index >= 0 && queue.length > 1 ? `
         <button class="detail-action" id="move-earlier" type="button" data-move="-1" ${index === 0 ? 'disabled' : ''}>Move earlier</button>
         <button class="detail-action" id="move-later" type="button" data-move="1" ${index === queue.length - 1 ? 'disabled' : ''}>Move later</button>
+        ` : ''}
       </div>` : ''}
       <h4>Assigned agents</h4>
       <div class="detail-agents">${assignees.map((agent) => agentRow(agent, item)).join('') || '<p>No agent assignment recorded.</p>'}</div>
     </div>`;
+  if ($('blocked-reason')) $('blocked-reason').value = blockedDraft;
   if (focused) {
     const replacement = $(focused.id);
     (replacement && !replacement.disabled ? replacement : $('close-details')).focus({ preventScroll: true });
-    if (selection) replacement.setSelectionRange(...selection);
+    if (selection) replacement?.setSelectionRange(...selection);
   }
 }
 
 function render() {
   const focused = document.activeElement;
   const focusKey = focused?.dataset.filter || focused?.dataset.objective;
-  const focusGroup = focusKey ? focused.closest('#metrics, #filters, #objective-rows, #agent-directory') : null;
+  const focusGroup = focusKey ? focused.closest('#metrics, #filters, #objective-rows, #agent-directory, #agent-list') : null;
   renderMetrics();
   renderFilters();
   renderObjectives();
   renderAgents();
   renderUsage();
+  $('pause-work').hidden = !data.projectId || typeof data.projectPaused !== 'boolean';
+  $('pause-work').textContent = data.projectPaused ? 'Resume project work' : 'Pause project work';
+  $('work-pause-notice').hidden = !data.projectPaused;
+  $('work-pause-notice').textContent = data.items.some((item) => item.pauseRequested)
+    ? 'Pause requested for this project. Running agents can finish their current step and save a checkpoint.'
+    : 'Work in this project is paused.';
   if (selectedItem) {
     const item = data.items.find((entry) => entry.id === selectedItem);
     if (item) renderDetails(item);
@@ -438,6 +484,7 @@ async function saveRouting(event) {
   renderRefresh();
   fields.disabled = true;
   $('project').disabled = true;
+  $('pause-work').disabled = true;
   showRoutingFeedback('Saving…');
   try {
     const response = await fetch('/api/routing', {
@@ -456,6 +503,7 @@ async function saveRouting(event) {
   } finally {
     fields.disabled = false;
     $('project').disabled = false;
+    $('pause-work').disabled = false;
     editing = false;
     liveSnapshot = '';
     refresh();
@@ -506,15 +554,18 @@ async function updateObjective(action, id, fields = {}) {
   updating = false;
   renderRefresh();
   $('project').disabled = true;
+  $('pause-work').disabled = true;
   $('details').setAttribute('aria-busy', 'true');
   if ($('objective-model')) $('objective-model').disabled = true;
   if ($('objective-reasoning')) $('objective-reasoning').disabled = true;
   if ($('objective-model-custom')) $('objective-model-custom').readOnly = true;
+  if ($('blocked-reason')) $('blocked-reason').readOnly = true;
+  if ($('save-blocker')) $('save-blocker').disabled = true;
   showDetailNotice('');
   showNotice('');
   $('action-status').textContent = '';
   try {
-    const response = await fetch('/api/objectives', {
+    const response = await fetch(id === null ? '/api/work' : '/api/objectives', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, project: projectId, id, ...fields }),
@@ -526,8 +577,12 @@ async function updateObjective(action, id, fields = {}) {
       throw new Error(result.message);
     }
     if (action === 'settings') modelDraft = null;
+    if (action === 'block' || action === 'unblock') blockedDraft = null;
     $('action-status').textContent = {
       settings: 'Objective settings saved.', reorder: 'Queue order saved.', reopen: 'Objective returned to the queue.',
+      block: 'Blocked reason saved.', unblock: 'Objective returned to the queue.',
+      pause: id === null ? 'Project pause requested.' : 'Objective pause requested.',
+      resume: id === null ? 'Project work resumed.' : 'Objective resumed.',
     }[action];
   } catch (error) {
     if (inDetails && $('details').open) showDetailNotice(error.message);
@@ -538,10 +593,13 @@ async function updateObjective(action, id, fields = {}) {
   } finally {
     editing = false;
     $('project').disabled = false;
+    $('pause-work').disabled = false;
     $('details').removeAttribute('aria-busy');
     if ($('objective-model')) $('objective-model').disabled = false;
     if ($('objective-reasoning')) $('objective-reasoning').disabled = false;
     if ($('objective-model-custom')) $('objective-model-custom').readOnly = false;
+    if ($('blocked-reason')) $('blocked-reason').readOnly = false;
+    if ($('save-blocker')) $('save-blocker').disabled = false;
     liveSnapshot = '';
     refresh();
   }
@@ -603,6 +661,7 @@ document.addEventListener('click', (event) => {
     selectedItem = item.id;
     returnFocus = objectiveButton;
     modelDraft = null;
+    blockedDraft = null;
     showDetailNotice('');
     renderDetails(item);
     $('details').showModal();
@@ -658,6 +717,11 @@ $('objective-rows').addEventListener('drop', (event) => {
 
 $('detail-content').addEventListener('input', (event) => {
   const target = event.target.id;
+  if (target === 'blocked-reason') {
+    blockedDraft = event.target.value;
+    event.target.setCustomValidity('');
+    return;
+  }
   if (!['objective-model', 'objective-model-custom', 'objective-reasoning'].includes(target)) return;
   const item = data.items.find((entry) => entry.id === selectedItem);
   if (!item) return;
@@ -674,6 +738,17 @@ $('detail-content').addEventListener('input', (event) => {
   };
 });
 $('detail-content').addEventListener('submit', (event) => {
+  if (event.target.id === 'blocked-form') {
+    event.preventDefault();
+    const field = $('blocked-reason');
+    if (!field.value.trim()) {
+      field.setCustomValidity('Enter a blocked reason.');
+      field.reportValidity();
+      return;
+    }
+    updateObjective('block', selectedItem, { reason: field.value.trim() });
+    return;
+  }
   if (event.target.id !== 'model-form') return;
   event.preventDefault();
   if (!modelDraft) return;
@@ -685,7 +760,19 @@ $('detail-content').addEventListener('submit', (event) => {
   });
 });
 $('detail-content').addEventListener('click', (event) => {
+  if (event.target.id === 'edit-blocker' || event.target.id === 'cancel-blocker') {
+    const item = data.items.find((entry) => entry.id === selectedItem);
+    if (!item || editing) return;
+    blockedDraft = event.target.id === 'edit-blocker' ? item.blockedReason || '' : null;
+    renderDetails(item);
+    (blockedDraft === null ? $('edit-blocker') : $('blocked-reason'))?.focus();
+  }
+  if (event.target.id === 'unblock-objective') updateObjective('unblock', selectedItem);
   if (event.target.id === 'reopen-objective') updateObjective('reopen', selectedItem);
+  if (event.target.id === 'pause-objective') {
+    const item = data.items.find((entry) => entry.id === selectedItem);
+    if (item) updateObjective(item.pause ? 'resume' : 'pause', item.id);
+  }
   const direction = Number(event.target.dataset.move);
   if (!direction) return;
   const queue = data.items.filter((item) => item.status === 'queued');
@@ -725,6 +812,7 @@ $('project').addEventListener('change', () => {
   switchProject(id);
 });
 $('refresh').addEventListener('click', refresh);
+$('pause-work').addEventListener('click', () => updateObjective(data.projectPaused ? 'resume' : 'pause', null));
 $('search').addEventListener('input', () => {
   search = $('search').value.trim().toLowerCase();
   renderObjectives();
@@ -736,12 +824,15 @@ $('details').addEventListener('click', (event) => {
 $('details').addEventListener('close', () => {
   if (returnFocus?.isConnected) returnFocus.focus();
   else if (selectedItem) {
-    const replacement = [...document.querySelectorAll('button[data-objective]')].find((button) => button.dataset.objective === selectedItem);
+    const replacement = [...document.querySelectorAll('button[data-objective]')].find(
+      (button) => button.dataset.objective === selectedItem && button.getClientRects().length,
+    );
     (replacement || $('refresh')).focus();
   }
   selectedItem = null;
   returnFocus = null;
   modelDraft = null;
+  blockedDraft = null;
 });
 window.addEventListener('hashchange', setView);
 

@@ -1,10 +1,10 @@
 #!/bin/sh
-# Install the bundled Codex skills and Persevere hooks for the current user.
+# Install the bundled Codex skills and hooks for the current user.
 set -eu
 
 case ${1-} in
     -h|--help)
-        printf '%s\n' 'Usage: ./install.sh' 'Installs the AgentDash and Persevere skills and registers the Persevere hooks.'
+        printf '%s\n' 'Usage: ./install.sh' 'Installs the AgentDash and Persevere skills and registers their Codex hooks.'
         exit 0
         ;;
 esac
@@ -53,4 +53,5 @@ for skill in agentdash persevere; do
 done
 
 python3 -B "$bundled/persevere/scripts/install_hooks.py" \
-    "${CODEX_HOME:-$user_dir/.codex}/hooks.json" "$destination/persevere/scripts/review.py"
+    "${CODEX_HOME:-$user_dir/.codex}/hooks.json" "$destination/persevere/scripts/review.py" \
+    "$destination/agentdash/scripts/pause_hook.py"
