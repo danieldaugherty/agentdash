@@ -115,12 +115,14 @@ function renderFilters() {
 }
 
 function renderObjectives() {
+  const rows = $('objective-rows');
+  const focusedPriority = document.activeElement?.dataset.priorityObjective;
   const matches = data.items.filter((item) => (
     (filter === 'all' || item.status === filter)
-    && [item.title, item.kind, item.blockedReason || '', ...getAssignees(item).map((agent) => agent.name)]
+    && [item.title, item.kind, item.blockedReason || '', item.priorityLabel || '', ...getAssignees(item).map((agent) => agent.name)]
       .some((text) => text.toLowerCase().includes(search))
   ));
-  $('objective-rows').innerHTML = matches.length ? matches.map((item) => {
+  rows.innerHTML = matches.length ? matches.map((item) => {
     const assignees = getAssignees(item);
     const agent = assignees.find((entry) => entry.parentId && entry.status === 'Running') || assignees[0];
     const rank = item.rank == null ? '—' : String(item.rank).padStart(2, '0');
@@ -134,19 +136,29 @@ function renderObjectives() {
         ${item.kind ? `<span class="objective-kind">${safe(item.kind)}</span>` : ''}
         ${item.blockedReason ? `<span class="objective-kind objective-blocker">${safe(item.blockedReason)}</span>` : ''}
       </td>
+      <td>
+        <select class="objective-priority" data-priority="${safe(item.priorityLabel)}" data-priority-objective="${safe(item.id)}" aria-label="Priority for ${safe(item.title)}">
+          <option value="">No label</option>
+          ${(data.priorityLabels ?? []).map((label) => `<option value="${safe(label)}" ${label === item.priorityLabel ? 'selected' : ''}>${safe(label)}</option>`).join('')}
+        </select>
+      </td>
       <td>${statusBadge(item)}</td>
       <td class="agent-col">
         ${agent ? `<span class="assigned" title="${safe(agent.name)}">${avatar(agent)}<span class="assigned-name">${safe(agent.name)}</span></span>` : '<span class="muted">Unassigned</span>'}
         ${model ? `<span class="assigned-model" title="${safe(modelSource)} · ${safe(model)}">${safe(model)}</span><span class="model-source">${safe(modelSource)}</span>` : ''}
       </td>
-      <td class="tokens-col token" title="${exactTokens(item.tokens)}">${tokenText(item.tokens)}</td>
+      <td class="runtime-col">${timer(item)}</td>
       <td class="detail-col"><button class="row-detail" type="button" data-objective="${safe(item.id)}" aria-label="View details for ${safe(item.title)}">${icon('chevron-right')}</button></td>
     </tr>`;
-  }).join('') : `<tr><td class="empty" colspan="6">${data.items.length ? 'No objectives match this view.'
+  }).join('') : `<tr><td class="empty" colspan="7">${data.items.length ? 'No objectives match this view.'
     : data.projectId ? 'No objectives recorded for this project. Use <code>$agentdash</code> to add roadmap items.'
     : 'Use <code>$agentdash</code> to create a project and track its work.'}</td></tr>`;
   const total = data.items.length;
   $('table-footer').innerHTML = `<span>Showing <strong>${matches.length}</strong> of <strong>${total}</strong> ${total === 1 ? 'objective' : 'objectives'}</span><span class="order-note">${icon('queue')} ${matches.filter((item) => item.status === 'queued').length > 1 ? 'Drag to reorder queue' : 'Queue order'}</span>`;
+  if (focusedPriority) {
+    const replacement = rows.querySelector(`[data-priority-objective="${CSS.escape(focusedPriority)}"]`);
+    (replacement || $('search')).focus({ preventScroll: true });
+  }
 }
 
 function agentRow(agent, item) {
@@ -581,15 +593,18 @@ async function updateObjective(action, id, fields = {}) {
     $('action-status').textContent = {
       settings: 'Objective settings saved.', reorder: 'Queue order saved.', reopen: 'Objective returned to the queue.',
       block: 'Blocked reason saved.', unblock: 'Objective returned to the queue.',
+      'priority-label': 'Priority label saved.',
       pause: id === null ? 'Project pause requested.' : 'Objective pause requested.',
       resume: id === null ? 'Project work resumed.' : 'Objective resumed.',
     }[action];
+    return true;
   } catch (error) {
     if (inDetails && $('details').open) showDetailNotice(error.message);
     else {
       editError = error.message;
       showNotice(editError);
     }
+    return false;
   } finally {
     editing = false;
     $('project').disabled = false;
@@ -713,6 +728,18 @@ $('objective-rows').addEventListener('drop', (event) => {
   if (!target) return;
   event.preventDefault();
   updateObjective('reorder', id, { target: target.row.dataset.queued, position: target.position });
+});
+
+$('objective-rows').addEventListener('change', async (event) => {
+  const control = event.target.closest('select[data-priority-objective]');
+  if (!control) return;
+  const item = data.items.find((entry) => entry.id === control.dataset.priorityObjective);
+  if (!item) return;
+  const saved = await updateObjective('priority-label', item.id, {
+    priorityLabel: control.value,
+    previousPriorityLabel: item.priorityLabel,
+  });
+  if (!saved && control.isConnected) control.value = item.priorityLabel ?? '';
 });
 
 $('detail-content').addEventListener('input', (event) => {

@@ -69,12 +69,13 @@ The **Overview** combines primary and subagent objectives for the selected proje
 | **Complete** | The agent marked the objective finished. Assignment, work time, and usage remain available. |
 
 - Lower priorities appear first, with creation order breaking ties. Drag a queued objective by its rank handle to change its place among queued objectives. **Move earlier** and **Move later** in task details provide the same control.
+- In the objective list's **Priority** column, choose `crit`, `high`, `med`, or `low`. Changes save immediately. Choose **No label** to clear it. The numeric priority controls execution order.
 - Use **Assigned model** and **Reasoning level** in task details to override routing for that objective. The reasoning menu follows the selected model. Choose **Use routing** to inherit project settings for either field. The activity panel shows the latest model reported by Codex.
 - The objective list labels model overrides, default routes, and the latest agent turn. Task details also show older model entries where available.
 - Use **Reopen objective** on a completed item to send it to the end of the queue and preserve its assignment, work time, and token total.
 - Use **Mark blocked** in task details and enter a reason. The timer stops and the objective keeps its priority. Use **Edit reason** to update the blocker or **Unblock objective** to return the objective to the queue.
 - Use **Pause objective** in task details or **Pause project work** beside the project picker. Both block new claims for the affected work. With trusted AgentDash hooks, Codex delivers **Pause requested** after a supported tool call or as the assigned agent prepares to end its turn. Commands already running can finish. The timer stops when the agent saves a checkpoint. Resuming makes the work eligible at its existing priority. Objectives paused individually stay on hold when you resume the project.
-- Objective time accumulates while the objective is `working`. Agent turn time and latest-turn tokens come from Codex where available. The token summary totals reported objective counts.
+- The **Runtime** column shows accumulated objective work time and updates while the objective is `working`. Agent turn time and latest-turn tokens come from Codex where available. Objective tokens are shown in task details and the token summary.
 
 ### Configure subagent routing
 
@@ -94,7 +95,7 @@ For direct CLI use, run `objectives.py` from the workspace you’re tracking. Us
 python3 objectives.py project list
 python3 objectives.py project create "Release readiness"
 python3 objectives.py project use release-readiness
-python3 objectives.py --project release-readiness add verify-import "Verify the CSV import with a sample export" --priority 10
+python3 objectives.py --project release-readiness add verify-import "Verify the CSV import with a sample export" --priority 10 --priority-label high
 python3 objectives.py --project release-readiness list
 python3 objectives.py --project release-readiness update verify-import --state working
 python3 objectives.py --project release-readiness update verify-import --state blocked --blocked-reason "Need the sample export from the user"
@@ -104,6 +105,8 @@ python3 objectives.py --project release-readiness update verify-import --state c
 ```
 
 Use the project ID returned by `project create` or displayed by `project list`. Pass `--project` before a command to target a project without changing the current selection. Run `python3 objectives.py --help` or `python3 objectives.py update --help` for all options.
+
+Use `update OBJECTIVE_ID --priority-label high` to set a label or `update OBJECTIVE_ID --priority-label ""` to clear it.
 
 Each objective has a stable ID within its project. When delegating, give the subagent the project and objective IDs so it can update the same row. The subagent can claim it with `update OBJECTIVE_ID --owner "$CODEX_THREAD_ID" --state working` and the shared project selected. The CLI also accepts an explicit `--owner` outside Codex. Use `--name` for the agent’s display name and `--tokens` for the measured cumulative token count attributable to that objective.
 

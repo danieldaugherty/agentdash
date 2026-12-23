@@ -13,7 +13,7 @@ Run `project list` to see projects, the current selection, and the default name.
 python3 objectives.py project list
 python3 objectives.py project create
 python3 objectives.py list
-python3 objectives.py add check-parser "Verify that the import parser preserves column order" --priority 10
+python3 objectives.py add check-parser "Verify that the import parser preserves column order" --priority 10 --priority-label high
 python3 objectives.py update check-parser --state working
 python3 objectives.py update check-parser --state blocked --blocked-reason "Need the sample export from the user"
 python3 objectives.py update check-parser --state queued
@@ -23,6 +23,7 @@ python3 objectives.py update check-parser --state complete --note "Verified with
 
 - List existing objectives and reuse their IDs. Record a verifiable outcome for each roadmap item. A steering message such as “continue” means resume the existing objective.
 - Register roadmap work as queued and unassigned unless an agent has explicitly been assigned. Lower priorities run first. Start the timer and claim unassigned work with `working` when work begins. Mark work complete after checking the outcome.
+- Use `--priority-label` with `add` or `update` for `crit`, `high`, `med`, or `low` when the user or roadmap supplies a priority label. Clear it with `--priority-label ""`. The numeric priority and queue order determine what runs next.
 - When an objective requires input, access, or another action you cannot supply, update it immediately with `--project <project-id> update <objective-id> --state blocked --blocked-reason "<what prevents progress and what would let it resume>"`. Include `--note` for saved progress or verification results. Do this before reporting the blocker or moving on. Subagents update their assigned objective and tell their parent the saved reason. Requeue the objective once the blocker clears.
 - On a roadmap run, recheck the queue after each completion or blocker and assign the next ready objective to any free work slot. Treat a concurrency limit as the maximum number of active objectives. Keep processing the requested queue across batches.
 - Check the `pause` field from `list` before starting or delegating an objective, and at safe boundaries between tool calls or batches. A value of `objective` or `project` is a user pause. If coordinating delegated work, relay the request to the affected agents so they can each checkpoint their assigned objective.

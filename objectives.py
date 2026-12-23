@@ -14,6 +14,7 @@ from routing import REASONING, SCHEMA as ROUTING_SCHEMA, codex_models, read_poli
 
 LEGACY_STATES = ("queued", "working", "waiting", "complete")
 STATES = (*LEGACY_STATES, "blocked")
+PRIORITY_LABELS = ("crit", "high", "med", "low")
 KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 OBJECTIVES = """
 CREATE TABLE IF NOT EXISTS objectives (
@@ -221,7 +222,7 @@ def migrate_blocked_objectives(db):
 
 
 def initialize(db):
-    if db.execute("PRAGMA user_version").fetchone()[0] >= 8:
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 9:
         return
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -248,7 +249,10 @@ def initialize(db):
                 db.execute("DROP TABLE work_pause")
         if version < 8:
             migrate_blocked_objectives(db)
-            db.execute("PRAGMA user_version=8")
+        if version < 9:
+            labels = ", ".join(repr(label) for label in PRIORITY_LABELS)
+            db.execute(f"ALTER TABLE objectives ADD COLUMN priority_label TEXT CHECK (priority_label IN ({labels}))")
+            db.execute("PRAGMA user_version=9")
 
 
 @contextmanager
@@ -345,6 +349,12 @@ def checkpoint(db, args, project, actor, now):
     return get_objective(db, project, args.id)
 
 
+def normalize_priority_label(value):
+    if value not in ("", *PRIORITY_LABELS):
+        raise ValueError("Choose crit, high, med, or low. Leave the label blank to clear it.")
+    return value or None
+
+
 def add(db, args, project, owner, now):
     title = " ".join(args.title.split())
     if not title or len(title) > 240:
@@ -366,15 +376,28 @@ def add(db, args, project, owner, now):
                       read_policy(db, project)["default"]["model"])
     db.execute(
         """INSERT INTO objectives (
-            project_id, id, title, owner_id, owner_name, model, reasoning, state, priority, note, created_at_ms, updated_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)""",
-        (project, args.id, title, owner, args.name, args.model, args.reasoning or None, priority, args.note, now, now),
+            project_id, id, title, owner_id, owner_name, model, reasoning, state, priority,
+            priority_label, note, created_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)""",
+        (project, args.id, title, owner, args.name, args.model, args.reasoning or None, priority,
+         normalize_priority_label(args.priority_label or ""), args.note, now, now),
     )
     return get_objective(db, project, args.id)
 
 
 def get_objective(db, project, key):
     return db.execute("SELECT * FROM objectives WHERE project_id=? AND id=?", (project, key)).fetchone()
+
+
+def set_objective_priority_label(db, item, value, now):
+    label = normalize_priority_label(value)
+    if label == item["priority_label"]:
+        return item
+    project, key = item["project_id"], item["id"]
+    db.execute("""
+        UPDATE objectives SET priority_label=?, updated_at_ms=? WHERE project_id=? AND id=?
+    """, (label, now, project, key))
+    return get_objective(db, project, key)
 
 
 def reorder_queue(db, project, key, target, position, now):
@@ -484,7 +507,7 @@ def resolve_subagent(args, workspace):
         settings = resolve_policy(policy, item, args.rule or 0, codex_models(codex_home()))
         if args.rule is None and policy["rules"]:
             settings["requires_rule_selection"] = True
-            settings["objective"] = {key: item[key] for key in ("id", "title", "note", "priority")}
+            settings["objective"] = {key: item[key] for key in ("id", "title", "note", "priority", "priority_label")}
             settings["planned_subagent"] = args.agent_name
             settings["rules"] = [
                 {"number": number, "condition": rule["condition"]}
@@ -537,7 +560,11 @@ def run(args, workspace):
                     "note": args.note, "tokens": args.tokens,
                 }.items() if value is not None
             }
-            return dict(update_objective(db, item, changes, actor, now))
+            if changes or args.priority_label is None:
+                item = update_objective(db, item, changes, actor, now)
+            if args.priority_label is not None:
+                item = set_objective_priority_label(db, item, args.priority_label, now)
+            return dict(item)
 
 
 def number(value, minimum=0):
@@ -586,6 +613,8 @@ def main():
     checkpoint_parser.add_argument("--tokens", type=number, help="Total measured tokens for this objective.")
     for action in (add_parser, update_parser):
         action.add_argument("--priority", type=lambda value: number(value, 1), help="Lower numbers go first.")
+        action.add_argument("--priority-label", choices=("", *PRIORITY_LABELS),
+                            help="Optional priority label. Use an empty value to clear it.")
         action.add_argument("--owner", help="Agent ID. Unassigned work is claimed when it starts.")
         action.add_argument("--name", help="Agent display name.")
         action.add_argument("--model", help="Model assigned to this objective.")

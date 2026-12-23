@@ -13,9 +13,9 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from objectives import (
-    codex_home, db_uri, get_objective, legacy_project, list_projects, open_store, project_row,
+    PRIORITY_LABELS, codex_home, db_uri, get_objective, legacy_project, list_projects, open_store, project_row,
     pause_scope, project_paused, read_objectives, reopen_objective, reorder_queue, selected_project,
-    set_objective_pause, set_project_pause, update_objective, workspace_root,
+    set_objective_pause, set_objective_priority_label, set_project_pause, update_objective, workspace_root,
 )
 from routing import REASONING, codex_models, configuration, read_policy, resolve_policy, save_policy, verify_effort
 
@@ -199,7 +199,7 @@ def objective_items(rows, policy, models, paused_project=False):
             "reasoning": row["reasoning"],
             "kind": row["note"] or "", "status": status, "state": detail, "blockedReason": row["blocked_reason"],
             "pause": pause, "pauseRequested": pausing,
-            "rank": rank if state != "complete" else None,
+            "rank": rank if state != "complete" else None, "priorityLabel": row["priority_label"],
             "tokens": row["tokens"],
             "seconds": row["work_ms"] / 1000 if state in ("working", "complete", "waiting") or row["work_ms"] else None,
             "startedAt": row["started_at_ms"],
@@ -270,7 +270,7 @@ def read_live(selected=None, legacy=None):
     data = {
         "projects": [], "projectId": None, "items": [], "agents": [], "routing": None,
         "routingOptions": {"reasoning": REASONING, "models": models},
-        "projectPaused": False,
+        "projectPaused": False, "priorityLabels": PRIORITY_LABELS,
     }
     with open_store() as db:
         if db is None:
@@ -326,6 +326,10 @@ def edit_objective(command):
                 reorder_queue(db, project, key, target, position, now)
             elif action == "reopen":
                 reopen_objective(db, project, key, now)
+            elif action == "priority-label":
+                if command.get("previousPriorityLabel") != item["priority_label"]:
+                    raise ValueError("The priority label changed. Review it and try again.")
+                set_objective_priority_label(db, item, command.get("priorityLabel"), now)
             elif action == "block":
                 update_objective(db, item, {"state": "blocked", "blocked_reason": command.get("reason")}, None, now)
             elif action == "unblock":
